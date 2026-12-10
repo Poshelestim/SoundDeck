@@ -1,4 +1,4 @@
-"""SoundDeck Flask app — SQLite library CRUD APIs."""
+"""SoundDeck Flask app — library CRUD + in-memory play queue."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from pathlib import Path
 
 from flask import Flask, jsonify, render_template, request, send_from_directory
 
+from queue_service import QueueService
 from sound_manager import SoundManager, SoundManagerError
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -16,6 +17,7 @@ app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
 
 sounds = SoundManager(upload_dir=UPLOAD_DIR, db_path=DB_PATH)
+queue = QueueService()
 
 
 def _error(message: str, status: int = 400):
@@ -60,12 +62,44 @@ def api_rename_track(track_id: str):
 @app.delete("/api/tracks/<track_id>")
 def api_delete_track(track_id: str):
     track = sounds.delete_track(track_id)
+    queue.remove_track(track_id)
     return jsonify({"ok": True, "track": track})
 
 
 @app.get("/media/<path:filename>")
 def media(filename: str):
     return send_from_directory(UPLOAD_DIR, filename)
+
+
+@app.get("/api/queue")
+def api_queue():
+    return jsonify({"ok": True, **queue.snapshot()})
+
+
+@app.post("/api/queue")
+def api_enqueue():
+    data = request.get_json(silent=True) or {}
+    track_id = data.get("trackId") or data.get("track_id")
+    if not track_id:
+        return _error("trackId is required")
+    track = sounds.get_track(track_id)
+    if track is None:
+        return _error("Track not found", 404)
+    item = queue.enqueue(track)
+    return jsonify({"ok": True, "item": item, **queue.snapshot()}), 201
+
+
+@app.delete("/api/queue/<item_id>")
+def api_dequeue(item_id: str):
+    if not queue.remove(item_id):
+        return _error("Queue item not found", 404)
+    return jsonify({"ok": True, **queue.snapshot()})
+
+
+@app.post("/api/queue/clear")
+def api_queue_clear():
+    queue.clear(clear_now_playing=False)
+    return jsonify({"ok": True, **queue.snapshot()})
 
 
 if __name__ == "__main__":
