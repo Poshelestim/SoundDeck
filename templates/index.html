@@ -13,80 +13,528 @@
       --text: #f3efe6;
       --muted: #a8b0c0;
       --accent: #e8a23a;
+      --accent-2: #3db8a0;
+      --danger: #e05a5a;
+      --ok: #6fbf73;
+      --shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+      --font-display: "Segoe UI Semibold", "Trebuchet MS", sans-serif;
+      --font-body: "Segoe UI", "Trebuchet MS", sans-serif;
     }
+
     * { box-sizing: border-box; }
     body {
       margin: 0;
       min-height: 100vh;
       color: var(--text);
-      font-family: "Segoe UI", "Trebuchet MS", sans-serif;
-      background: linear-gradient(160deg, var(--bg0), var(--bg1));
+      font-family: var(--font-body);
+      background:
+        radial-gradient(1200px 600px at 10% -10%, rgba(232, 162, 58, 0.18), transparent 55%),
+        radial-gradient(900px 500px at 100% 0%, rgba(61, 184, 160, 0.14), transparent 50%),
+        linear-gradient(160deg, var(--bg0), var(--bg1) 55%, #10131a);
     }
-    .wrap { max-width: 720px; margin: 0 auto; padding: 28px 18px; }
-    h1 { margin: 0 0 8px; font-size: 2rem; }
-    p { color: var(--muted); }
+
+    .wrap {
+      max-width: 1100px;
+      margin: 0 auto;
+      padding: 28px 18px 48px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: end;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+
+    .brand {
+      font-family: var(--font-display);
+      font-size: clamp(2rem, 4vw, 2.6rem);
+      letter-spacing: 0.02em;
+      margin: 0;
+    }
+
+    .tagline {
+      margin: 6px 0 0;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+
+    .status-pill {
+      border: 1px solid var(--line);
+      background: rgba(0, 0, 0, 0.25);
+      border-radius: 999px;
+      padding: 8px 14px;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    .status-pill.ok { color: var(--ok); border-color: rgba(111, 191, 115, 0.4); }
+    .status-pill.warn { color: var(--accent); border-color: rgba(232, 162, 58, 0.4); }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 16px;
+    }
+    @media (max-width: 860px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+
     .panel {
       background: var(--panel);
       border: 1px solid var(--line);
       border-radius: 16px;
+      box-shadow: var(--shadow);
       padding: 18px;
-      margin-top: 18px;
     }
-    button {
+
+    .panel h2 {
+      margin: 0 0 12px;
+      font-size: 1.05rem;
+      font-weight: 650;
+      letter-spacing: 0.01em;
+    }
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    button, .btn {
+      appearance: none;
       border: 1px solid var(--line);
-      background: var(--accent);
-      color: #1a1208;
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
       border-radius: 10px;
       padding: 8px 12px;
       cursor: pointer;
       font: inherit;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+    }
+    button:hover, .btn:hover {
+      background: rgba(255, 255, 255, 0.11);
+      border-color: rgba(232, 220, 196, 0.28);
+    }
+    button:active { transform: translateY(1px); }
+    button.primary {
+      background: linear-gradient(180deg, rgba(232, 162, 58, 0.95), rgba(196, 126, 30, 0.95));
+      border-color: rgba(232, 162, 58, 0.7);
+      color: #1a1208;
       font-weight: 650;
     }
-    input[type="file"], input[type="text"] {
+    button.danger { border-color: rgba(224, 90, 90, 0.5); color: #ffb4b4; }
+    button.ghost { background: transparent; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    input[type="text"], input[type="file"], select {
       width: 100%;
-      margin: 8px 0;
       border: 1px solid var(--line);
-      background: rgba(0,0,0,.28);
+      background: rgba(0, 0, 0, 0.28);
       color: var(--text);
       border-radius: 10px;
       padding: 9px 11px;
+      font: inherit;
     }
-    ul { list-style: none; padding: 0; margin: 0; }
-    li { padding: 10px 0; border-bottom: 1px solid var(--line); }
+
+    .upload {
+      display: grid;
+      gap: 8px;
+      margin-bottom: 14px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .list { list-style: none; margin: 0; padding: 0; }
+    .item {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 10px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .item:last-child { border-bottom: none; }
+    .item .meta { color: var(--muted); font-size: 0.82rem; margin-top: 3px; }
+    .item .name { font-weight: 600; }
+    .actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: end; align-content: start; }
+
+    .now {
+      margin-bottom: 12px;
+      padding: 12px;
+      border-radius: 12px;
+      background: rgba(61, 184, 160, 0.1);
+      border: 1px solid rgba(61, 184, 160, 0.28);
+    }
+    .now strong { color: var(--accent-2); }
+
+    .stack { display: grid; gap: 16px; }
+    .hint { color: var(--muted); font-size: 0.85rem; margin: 0 0 10px; }
+    .toast {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      max-width: min(420px, calc(100vw - 32px));
+      background: #0f1218;
+      border: 1px solid var(--line);
+      color: var(--text);
+      padding: 10px 14px;
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(8px);
+      transition: opacity 0.2s ease, transform 0.2s ease;
+      z-index: 20;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.error { border-color: rgba(224, 90, 90, 0.55); }
+
+    audio { width: 100%; margin-top: 8px; }
+    .field { display: grid; gap: 6px; margin-bottom: 8px; }
+    label { font-size: 0.82rem; color: var(--muted); }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <h1>SoundDeck</h1>
-    <p>Локальная библиотека звуков (baseline)</p>
-    <section class="panel">
-      <h2>Загрузить</h2>
-      <form id="upload-form">
-        <input type="file" name="file" accept=".mp3,.wav,.flac,.m4a,audio/*" required>
-        <input type="text" name="nickname" placeholder="Никнейм (необязательно)">
-        <button type="submit">Добавить</button>
-      </form>
-    </section>
-    <section class="panel">
-      <h2>Библиотека</h2>
-      <ul id="track-list"></ul>
-    </section>
+    <header>
+      <div>
+        <h1 class="brand">SoundDeck</h1>
+        <p class="tagline">Локальная библиотека и очередь для Discord voice</p>
+      </div>
+      <div id="bot-pill" class="status-pill warn">Discord: проверка…</div>
+    </header>
+
+    <div class="grid">
+      <section class="panel">
+        <h2>Библиотека</h2>
+        <form id="upload-form" class="upload">
+          <div class="field">
+            <label for="file">Аудиофайл (.mp3 .wav .flac .m4a)</label>
+            <input id="file" name="file" type="file" accept=".mp3,.wav,.flac,.m4a,audio/*" required>
+          </div>
+          <div class="field">
+            <label for="nickname">Никнейм (необязательно)</label>
+            <input id="nickname" name="nickname" type="text" placeholder="Отображаемое имя">
+          </div>
+          <div class="row">
+            <button class="primary" type="submit">Добавить</button>
+          </div>
+        </form>
+        <ul id="track-list" class="list"></ul>
+      </section>
+
+      <div class="stack">
+        <section class="panel">
+          <h2>Очередь Discord</h2>
+          <div id="now-playing" class="now"><span>Сейчас: —</span></div>
+          <div class="row" style="margin-bottom: 10px;">
+            <button id="btn-skip" type="button">Skip</button>
+            <button id="btn-stop" class="danger" type="button">Stop</button>
+            <button id="btn-clear" class="ghost" type="button">Очистить очередь</button>
+          </div>
+          <ul id="queue-list" class="list"></ul>
+        </section>
+
+        <section class="panel">
+          <h2>Discord</h2>
+          <p class="hint">Выберите guild и voice channel, затем Join. Токен только в локальном `.env`.</p>
+          <div class="field">
+            <label for="guild">Сервер</label>
+            <select id="guild"></select>
+          </div>
+          <div class="field">
+            <label for="channel">Голосовой канал</label>
+            <select id="channel"></select>
+          </div>
+          <div class="row">
+            <button id="btn-refresh-guilds" class="ghost" type="button">Обновить список</button>
+            <button id="btn-join" class="primary" type="button">Join</button>
+            <button id="btn-leave" type="button">Leave</button>
+          </div>
+          <p id="discord-detail" class="hint" style="margin-top:12px;"></p>
+        </section>
+
+        <section class="panel">
+          <h2>Превью в браузере</h2>
+          <p class="hint">Прослушать локально перед постановкой в очередь.</p>
+          <div id="preview-title" class="meta">Ничего не выбрано</div>
+          <audio id="preview" controls preload="none"></audio>
+        </section>
+      </div>
+    </div>
   </div>
+
+  <div id="toast" class="toast"></div>
+
   <script>
-    async function refresh() {
-      const data = await fetch("/api/tracks").then(r => r.json());
-      const list = document.getElementById("track-list");
-      list.innerHTML = (data.tracks || []).map(t =>
-        `<li><strong>${t.title || t.filename}</strong> · <a href="${t.url}" style="color:#e8a23a">media</a></li>`
-      ).join("") || "<li>Пусто</li>";
+    const toastEl = document.getElementById("toast");
+    const trackList = document.getElementById("track-list");
+    const queueList = document.getElementById("queue-list");
+    const nowPlaying = document.getElementById("now-playing");
+    const botPill = document.getElementById("bot-pill");
+    const guildSelect = document.getElementById("guild");
+    const channelSelect = document.getElementById("channel");
+    const discordDetail = document.getElementById("discord-detail");
+    const preview = document.getElementById("preview");
+    const previewTitle = document.getElementById("preview-title");
+
+    let guildsCache = [];
+    let tracksCache = [];
+
+    function toast(message, isError = false) {
+      toastEl.textContent = message;
+      toastEl.classList.toggle("error", !!isError);
+      toastEl.classList.add("show");
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => toastEl.classList.remove("show"), 2800);
     }
+
+    async function api(path, options = {}) {
+      const res = await fetch(path, {
+        headers: { "Accept": "application/json", ...(options.body && !(options.body instanceof FormData) ? { "Content-Type": "application/json" } : {}) },
+        ...options,
+      });
+      let data = null;
+      try { data = await res.json(); } catch (_) { data = null; }
+      if (!res.ok || (data && data.ok === false)) {
+        const msg = (data && data.error) || `HTTP ${res.status}`;
+        throw new Error(msg);
+      }
+      return data;
+    }
+
+    function renderTracks(tracks) {
+      tracksCache = tracks;
+      trackList.innerHTML = "";
+      if (!tracks.length) {
+        trackList.innerHTML = '<li class="item"><div><div class="name">Библиотека пуста</div><div class="meta">Загрузите первый трек</div></div></li>';
+        return;
+      }
+      for (const t of tracks) {
+        const li = document.createElement("li");
+        li.className = "item";
+        li.innerHTML = `
+          <div>
+            <div class="name">${escapeHtml(t.nickname || t.title)}</div>
+            <div class="meta">#${t.index} · ${escapeHtml(t.originalName)} · id ${escapeHtml(t.id.slice(0, 8))}…</div>
+          </div>
+          <div class="actions">
+            <button type="button" data-act="preview">▶</button>
+            <button type="button" data-act="queue" class="primary">В очередь</button>
+            <button type="button" data-act="rename">Rename</button>
+            <button type="button" data-act="delete" class="danger">Delete</button>
+          </div>`;
+        li.querySelector('[data-act="preview"]').onclick = () => {
+          preview.src = t.url;
+          previewTitle.textContent = t.nickname || t.title;
+          preview.play().catch(() => {});
+        };
+        li.querySelector('[data-act="queue"]').onclick = async () => {
+          try {
+            await api("/api/queue", { method: "POST", body: JSON.stringify({ trackId: t.id }) });
+            await refreshQueue();
+            toast("Добавлено в очередь");
+          } catch (e) { toast(e.message, true); }
+        };
+        li.querySelector('[data-act="rename"]').onclick = async () => {
+          const next = prompt("Новый никнейм", t.nickname || t.title);
+          if (next == null) return;
+          try {
+            await api(`/api/tracks/${t.id}`, { method: "PATCH", body: JSON.stringify({ nickname: next }) });
+            await refreshTracks();
+            await refreshQueue();
+            toast("Никнейм обновлён");
+          } catch (e) { toast(e.message, true); }
+        };
+        li.querySelector('[data-act="delete"]').onclick = async () => {
+          if (!confirm(`Удалить «${t.nickname || t.title}»?`)) return;
+          try {
+            await api(`/api/tracks/${t.id}`, { method: "DELETE" });
+            await refreshTracks();
+            await refreshQueue();
+            toast("Удалено");
+          } catch (e) { toast(e.message, true); }
+        };
+        trackList.appendChild(li);
+      }
+    }
+
+    function renderQueue(data) {
+      const np = data.nowPlaying;
+      nowPlaying.innerHTML = np
+        ? `<strong>Сейчас:</strong> ${escapeHtml(np.title)}`
+        : "<span>Сейчас: —</span>";
+
+      queueList.innerHTML = "";
+      const items = data.queue || [];
+      if (!items.length) {
+        queueList.innerHTML = '<li class="item"><div class="name">Очередь пуста</div></li>';
+        return;
+      }
+      for (const item of items) {
+        const li = document.createElement("li");
+        li.className = "item";
+        li.innerHTML = `
+          <div>
+            <div class="name">${escapeHtml(item.title)}</div>
+            <div class="meta">${escapeHtml(item.filename)}</div>
+          </div>
+          <div class="actions">
+            <button type="button" class="danger" data-act="remove">Убрать</button>
+          </div>`;
+        li.querySelector('[data-act="remove"]').onclick = async () => {
+          try {
+            await api(`/api/queue/${item.itemId}`, { method: "DELETE" });
+            await refreshQueue();
+          } catch (e) { toast(e.message, true); }
+        };
+        queueList.appendChild(li);
+      }
+    }
+
+    function renderDiscord(status, guilds) {
+      const enabled = status.enabled;
+      const ready = status.ready;
+      const connected = status.connected;
+      botPill.classList.remove("ok", "warn");
+      if (!enabled) {
+        botPill.textContent = "Discord: токен не задан";
+        botPill.classList.add("warn");
+      } else if (!ready) {
+        botPill.textContent = "Discord: подключение…";
+        botPill.classList.add("warn");
+      } else if (connected) {
+        botPill.textContent = `Discord: ${status.guildName || "guild"} / ${status.channelName || "channel"}`;
+        botPill.classList.add("ok");
+      } else {
+        botPill.textContent = `Discord: online (${status.botUser || "bot"})`;
+        botPill.classList.add("ok");
+      }
+
+      discordDetail.textContent = status.error
+        ? `Ошибка: ${status.error}`
+        : connected
+          ? `В канале · playing=${status.playing}`
+          : enabled
+            ? "Бот готов. Выберите канал и нажмите Join."
+            : "Скопируйте .env.example → .env и укажите DISCORD_TOKEN. Нужен FFmpeg в PATH.";
+
+      if (guilds) {
+        guildsCache = guilds;
+        const prevGuild = guildSelect.value || status.defaults?.guildId || "";
+        guildSelect.innerHTML = guilds.map(g =>
+          `<option value="${g.id}">${escapeHtml(g.name)}</option>`
+        ).join("") || '<option value="">Нет серверов</option>';
+        if ([...guildSelect.options].some(o => o.value === prevGuild)) {
+          guildSelect.value = prevGuild;
+        }
+        fillChannels(status.defaults?.channelId || status.channelId);
+      }
+    }
+
+    function fillChannels(preferred) {
+      const guild = guildsCache.find(g => g.id === guildSelect.value);
+      const channels = guild ? guild.channels : [];
+      const prev = preferred || channelSelect.value;
+      channelSelect.innerHTML = channels.map(c =>
+        `<option value="${c.id}">${escapeHtml(c.name)}</option>`
+      ).join("") || '<option value="">Нет voice-каналов</option>';
+      if ([...channelSelect.options].some(o => o.value === prev)) {
+        channelSelect.value = prev;
+      }
+    }
+
+    function escapeHtml(s) {
+      return String(s ?? "").replace(/[&<>"']/g, ch => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      })[ch]);
+    }
+
+    async function refreshTracks() {
+      const data = await api("/api/tracks");
+      renderTracks(data.tracks || []);
+    }
+
+    async function refreshQueue() {
+      const data = await api("/api/queue");
+      renderQueue(data);
+    }
+
+    async function refreshDiscord() {
+      const statusData = await api("/api/discord/status");
+      let guilds = null;
+      try {
+        if (statusData.discord.enabled && statusData.discord.ready) {
+          const g = await api("/api/discord/guilds");
+          guilds = g.guilds || [];
+        }
+      } catch (_) { /* ignore until ready */ }
+      renderDiscord(statusData.discord, guilds);
+      renderQueue(statusData);
+    }
+
     document.getElementById("upload-form").addEventListener("submit", async (e) => {
       e.preventDefault();
-      await fetch("/api/tracks", { method: "POST", body: new FormData(e.target) });
-      e.target.reset();
-      refresh();
+      const fd = new FormData(e.target);
+      try {
+        await api("/api/tracks", { method: "POST", body: fd });
+        e.target.reset();
+        await refreshTracks();
+        toast("Трек добавлен");
+      } catch (err) { toast(err.message, true); }
     });
-    refresh();
+
+    guildSelect.addEventListener("change", () => fillChannels());
+
+    document.getElementById("btn-refresh-guilds").onclick = () => refreshDiscord().catch(e => toast(e.message, true));
+    document.getElementById("btn-join").onclick = async () => {
+      try {
+        await api("/api/discord/join", {
+          method: "POST",
+          body: JSON.stringify({ guildId: guildSelect.value, channelId: channelSelect.value }),
+        });
+        await refreshDiscord();
+        toast("Joined voice");
+      } catch (e) { toast(e.message, true); }
+    };
+    document.getElementById("btn-leave").onclick = async () => {
+      try {
+        await api("/api/discord/leave", { method: "POST", body: "{}" });
+        await refreshDiscord();
+        toast("Left voice");
+      } catch (e) { toast(e.message, true); }
+    };
+    document.getElementById("btn-skip").onclick = async () => {
+      try {
+        await api("/api/queue/skip", { method: "POST", body: "{}" });
+        await refreshQueue();
+      } catch (e) { toast(e.message, true); }
+    };
+    document.getElementById("btn-stop").onclick = async () => {
+      try {
+        await api("/api/queue/stop", { method: "POST", body: "{}" });
+        await refreshQueue();
+      } catch (e) { toast(e.message, true); }
+    };
+    document.getElementById("btn-clear").onclick = async () => {
+      try {
+        await api("/api/queue/clear", { method: "POST", body: "{}" });
+        await refreshQueue();
+      } catch (e) { toast(e.message, true); }
+    };
+
+    async function boot() {
+      await refreshTracks();
+      await refreshQueue();
+      await refreshDiscord();
+      setInterval(() => {
+        refreshQueue().catch(() => {});
+        refreshDiscord().catch(() => {});
+      }, 3000);
+    }
+    boot().catch(e => toast(e.message, true));
   </script>
 </body>
 </html>
