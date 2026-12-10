@@ -1,0 +1,134 @@
+"""Flask API tests via test client (no Discord token)."""
+
+from __future__ import annotations
+
+import io
+
+from tests.helpers import make_wav_bytes
+
+
+def _upload(client, filename: str = "tone.wav", nickname: str | None = "Tone", tags: str = ""):
+    data = {
+        "file": (io.BytesIO(make_wav_bytes()), filename),
+    }
+    if nickname is not None:
+        data["nickname"] = nickname
+    if tags:
+        data["tags"] = tags
+    return client.post(
+        "/api/tracks",
+        data=data,
+        content_type="multipart/form-data",
+    )
+
+
+def test_index_ok(flask_client):
+    res = flask_client.get("/")
+    assert res.status_code == 200
+    assert b"SoundDeck" in res.data
+
+
+def test_tracks_crud_and_media(flask_client):
+    empty = flask_client.get("/api/tracks")
+    assert empty.status_code == 200
+    assert empty.get_json()["tracks"] == []
+
+    created = _upload(flask_client, nickname="Alpha", tags="one, two")
+    assert created.status_code == 201
+    body = created.get_json()
+    assert body["ok"] is True
+    track = body["track"]
+    assert track["nickname"] == "Alpha"
+    assert track["tags"] == ["one", "two"]
+    track_id = track["id"]
+
+    listed = flask_client.get("/api/tracks").get_json()["tracks"]
+    assert len(listed) == 1
+
+    media = flask_client.get(track["url"])
+    assert media.status_code == 200
+    assert len(media.data) > 0
+
+    renamed = flask_client.patch(
+        f"/api/tracks/{track_id}",
+        json={"nickname": "Beta"},
+    )
+    assert renamed.status_code == 200
+    assert renamed.get_json()["track"]["nickname"] == "Beta"
+    assert renamed.get_json()["track"]["id"] == track_id
+    assert renamed.get_json()["track"]["filename"] == track["filename"]
+
+    deleted = flask_client.delete(f"/api/tracks/{track_id}")
+    assert deleted.status_code == 200
+    assert flask_client.get("/api/tracks").get_json()["tracks"] == []
+
+
+def test_queue_endpoints(flask_client):
+    track = _upload(flask_client).get_json()["track"]
+
+    missing = flask_client.post("/api/queue", json={})
+    assert missing.status_code == 400
+
+    enq = flask_client.post("/api/queue", json={"trackId": track["id"]})
+    assert enq.status_code == 201
+    item_id = enq.get_json()["item"]["itemId"]
+    assert len(enq.get_json()["queue"]) == 1
+
+    q = flask_client.get("/api/queue").get_json()
+    assert q["nowPlaying"] is None
+    assert q["queue"][0]["itemId"] == item_id
+
+    removed = flask_client.delete(f"/api/queue/{item_id}")
+    assert removed.status_code == 200
+    assert removed.get_json()["queue"] == []
+
+    flask_client.post("/api/queue", json={"trackId": track["id"]})
+    cleared = flask_client.post("/api/queue/clear")
+    assert cleared.status_code == 200
+    assert cleared.get_json()["queue"] == []
+
+
+def test_delete_track_removes_from_queue(flask_client):
+    track = _upload(flask_client).get_json()["track"]
+    flask_client.post("/api/queue", json={"trackId": track["id"]})
+    flask_client.delete(f"/api/tracks/{track['id']}")
+    assert flask_client.get("/api/queue").get_json()["queue"] == []
+
+
+def test_discord_status_without_token(flask_client):
+    res = flask_client.get("/api/discord/status")
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["ok"] is True
+    assert data["discord"]["enabled"] is False
+    assert data["discord"]["connected"] is False
+    assert data["discord"]["ready"] is False
+
+
+def test_discord_guilds_empty_without_token(flask_client):
+    res = flask_client.get("/api/discord/guilds")
+    assert res.status_code == 200
+    assert res.get_json()["guilds"] == []
+
+
+def test_discord_join_without_token(flask_client):
+    res = flask_client.post(
+        "/api/discord/join",
+        json={"guildId": "1", "channelId": "2"},
+    )
+    assert res.status_code == 400
+    assert "DISCORD_TOKEN" in res.get_json()["error"]
+
+
+def test_queue_skip_stop_without_token(flask_client):
+    skip = flask_client.post("/api/queue/skip")
+    assert skip.status_code == 400
+    stop = flask_client.post("/api/queue/stop")
+    assert stop.status_code == 400
+
+
+def test_leave_without_token_ok(flask_client):
+    # leave() short-circuits when bot disabled / no loop.
+    res = flask_client.post("/api/discord/leave")
+    assert res.status_code == 200
+    assert res.get_json()["discord"]["enabled"] is False

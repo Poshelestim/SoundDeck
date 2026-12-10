@@ -31,3 +31,12 @@ Open `http://127.0.0.1:5000`.
 - Queue is **in-memory** (lost on restart)
 - Localhost only — no auth / no slash commands in v1
 - Without `DISCORD_TOKEN`, the library + queue UI still work; Discord controls stay disabled
+
+## Tests
+
+```bash
+pip install -r requirements.txt
+python3 -m pytest -q --timeout=10
+```
+
+Suite is offline/hermetic (temp upload dir + SQLite; Discord client mocked; no token required).

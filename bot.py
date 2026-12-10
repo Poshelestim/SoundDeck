@@ -17,7 +17,11 @@ logger = logging.getLogger("sounddeck.bot")
 
 
 class DiscordBotService:
-    """Runs discord.py on a dedicated asyncio loop (thread) and exposes sync helpers for Flask."""
+    """Runs discord.py on a dedicated asyncio loop (thread) and exposes sync helpers for Flask.
+
+    Construction is side-effect free: no gateway thread, no event-loop binding.
+    Call start() only from the real process entrypoint.
+    """
 
     def __init__(self, queue: QueueService, sounds: SoundManager) -> None:
         self.queue = queue
@@ -26,11 +30,11 @@ class DiscordBotService:
         self.default_guild_id = _optional_int(os.getenv("DISCORD_GUILD_ID"))
         self.default_channel_id = _optional_int(os.getenv("DISCORD_VOICE_CHANNEL_ID"))
 
-        intents = discord.Intents.default()
-        intents.guilds = True
-        intents.voice_states = True
-        # No message_content / slash commands in v1 — UI drives control.
-        self.client = discord.Client(intents=intents)
+        self._intents = discord.Intents.default()
+        self._intents.guilds = True
+        self._intents.voice_states = True
+        # Lazy: creating Client at import/init can bind an asyncio loop and break tests.
+        self.client: discord.Client | None = None
 
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
@@ -38,27 +42,41 @@ class DiscordBotService:
         self._voice: discord.VoiceClient | None = None
         self._guild_id: int | None = None
         self._channel_id: int | None = None
-        self._play_lock = asyncio.Lock()
+        self._play_lock: asyncio.Lock | None = None
+        self._play_lock_loop: asyncio.AbstractEventLoop | None = None
         self._skip_requested = False
         self._stop_requested = False
         self._error: str | None = None
 
         self.queue.add_listener(self._on_queue_change)
-        self._register_events()
 
     @property
     def enabled(self) -> bool:
         return bool(self.token)
 
-    def _register_events(self) -> None:
-        @self.client.event
+    def _ensure_client(self) -> discord.Client:
+        if self.client is None:
+            self.client = discord.Client(intents=self._intents)
+            self._register_events(self.client)
+        return self.client
+
+    def _register_events(self, client: discord.Client) -> None:
+        @client.event
         async def on_ready() -> None:
-            logger.info("Discord bot ready as %s", self.client.user)
+            logger.info("Discord bot ready as %s", client.user)
             self._ready.set()
 
-        @self.client.event
+        @client.event
         async def on_disconnect() -> None:
             logger.warning("Discord gateway disconnected")
+
+    def _ensure_play_lock(self) -> asyncio.Lock:
+        """Create the lock on the currently running loop (never at __init__)."""
+        loop = asyncio.get_running_loop()
+        if self._play_lock is None or self._play_lock_loop is not loop:
+            self._play_lock = asyncio.Lock()
+            self._play_lock_loop = loop
+        return self._play_lock
 
     def start(self) -> None:
         if not self.enabled:
@@ -67,11 +85,13 @@ class DiscordBotService:
         if self._thread and self._thread.is_alive():
             return
 
+        client = self._ensure_client()
+
         def runner() -> None:
             self._loop = asyncio.new_event_loop()
             asyncio.set_event_loop(self._loop)
             try:
-                self._loop.run_until_complete(self.client.start(self.token))
+                self._loop.run_until_complete(client.start(self.token))
             except Exception as exc:  # noqa: BLE001
                 self._error = str(exc)
                 logger.exception("Discord bot failed: %s", exc)
@@ -87,20 +107,24 @@ class DiscordBotService:
 
         async def _close() -> None:
             await self._leave()
-            await self.client.close()
+            if self.client is not None:
+                await self.client.close()
 
-        fut = asyncio.run_coroutine_threadsafe(_close(), self._loop)
         try:
+            fut = asyncio.run_coroutine_threadsafe(_close(), self._loop)
             fut.result(timeout=10)
         except Exception:  # noqa: BLE001
             logger.exception("Error while stopping Discord bot")
 
     def _run(self, coro, timeout: float = 30.0):
         if not self.enabled:
+            coro.close()
             raise RuntimeError("Discord bot disabled (missing DISCORD_TOKEN)")
         if not self._loop:
+            coro.close()
             raise RuntimeError("Discord bot is not running")
         if not self._ready.wait(timeout=15):
+            coro.close()
             raise RuntimeError(self._error or "Discord bot is not ready yet")
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
         return future.result(timeout=timeout)
@@ -121,6 +145,9 @@ class DiscordBotService:
             channel_name = self._voice.channel.name
             if self._voice.channel.guild:
                 guild_name = self._voice.channel.guild.name
+        bot_user = None
+        if self.client is not None and self.client.user is not None:
+            bot_user = str(self.client.user)
         return {
             "enabled": self.enabled,
             "ready": self._ready.is_set(),
@@ -136,14 +163,15 @@ class DiscordBotService:
                 "guildId": str(self.default_guild_id) if self.default_guild_id else None,
                 "channelId": str(self.default_channel_id) if self.default_channel_id else None,
             },
-            "botUser": str(self.client.user) if self.client.user else None,
+            "botUser": bot_user,
         }
 
     def list_guilds(self) -> list[dict[str, Any]]:
-        if not self.enabled or not self._ready.is_set():
+        if not self.enabled or not self._ready.is_set() or self.client is None:
             return []
 
         async def _list() -> list[dict[str, Any]]:
+            assert self.client is not None
             result = []
             for guild in self.client.guilds:
                 channels = [
@@ -180,10 +208,11 @@ class DiscordBotService:
         return self._run(self._stop())
 
     async def _join(self, guild_id: int, channel_id: int) -> dict[str, Any]:
-        channel = self.client.get_channel(channel_id)
+        client = self._ensure_client()
+        channel = client.get_channel(channel_id)
         if channel is None:
             try:
-                channel = await self.client.fetch_channel(channel_id)
+                channel = await client.fetch_channel(channel_id)
             except Exception as exc:  # noqa: BLE001
                 raise RuntimeError(f"Voice channel not found: {exc}") from exc
         if not isinstance(channel, discord.VoiceChannel):
@@ -239,7 +268,7 @@ class DiscordBotService:
         return self.status()
 
     async def _pump_queue(self) -> None:
-        async with self._play_lock:
+        async with self._ensure_play_lock():
             if self._stop_requested:
                 return
             if not self._voice or not self._voice.is_connected():
@@ -255,15 +284,16 @@ class DiscordBotService:
             path = item.get("path")
             if not path or not os.path.exists(path):
                 logger.error("Missing audio file for queue item: %s", item)
-                # Continue with next item.
-                self._loop.create_task(self._pump_queue())  # type: ignore[union-attr]
+                self.queue.clear_now_playing()
+                asyncio.get_running_loop().create_task(self._pump_queue())
                 return
 
             try:
                 source = discord.FFmpegPCMAudio(path)
             except Exception as exc:  # noqa: BLE001
                 logger.exception("FFmpeg source failed for %s: %s", path, exc)
-                self._loop.create_task(self._pump_queue())  # type: ignore[union-attr]
+                self.queue.clear_now_playing()
+                asyncio.get_running_loop().create_task(self._pump_queue())
                 return
 
             def after_play(error: Exception | None) -> None:
