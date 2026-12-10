@@ -1,4 +1,4 @@
-"""SoundDeck Flask app — library, queue, Discord join/leave/status."""
+"""SoundDeck local UI + JSON API. Flask thread + Discord asyncio bot in one process."""
 
 from __future__ import annotations
 
@@ -74,6 +74,13 @@ def api_rename_track(track_id: str):
 def api_delete_track(track_id: str):
     track = sounds.delete_track(track_id)
     queue.remove_track(track_id)
+    # If deleted track was playing, skip to next.
+    status = bot.status()
+    if status.get("playing") and status.get("connected"):
+        try:
+            bot.skip()
+        except Exception:  # noqa: BLE001
+            logger.exception("Skip after delete failed")
     return jsonify({"ok": True, "track": track})
 
 
@@ -97,6 +104,7 @@ def api_enqueue():
     if track is None:
         return _error("Track not found", 404)
     item = queue.enqueue(track)
+    # Queue listener kicks Discord playback when the bot is already in a VC.
     return jsonify({"ok": True, "item": item, **queue.snapshot()}), 201
 
 
@@ -111,6 +119,24 @@ def api_dequeue(item_id: str):
 def api_queue_clear():
     queue.clear(clear_now_playing=False)
     return jsonify({"ok": True, **queue.snapshot()})
+
+
+@app.post("/api/queue/skip")
+def api_queue_skip():
+    try:
+        status = bot.skip()
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), 400)
+    return jsonify({"ok": True, "discord": status, **queue.snapshot()})
+
+
+@app.post("/api/queue/stop")
+def api_queue_stop():
+    try:
+        status = bot.stop_playback()
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), 400)
+    return jsonify({"ok": True, "discord": status, **queue.snapshot()})
 
 
 @app.get("/api/discord/status")
@@ -151,6 +177,16 @@ def api_discord_leave():
     return jsonify({"ok": True, "discord": status, **queue.snapshot()})
 
 
+@app.post("/api/discord/skip")
+def api_discord_skip():
+    return api_queue_skip()
+
+
+@app.post("/api/discord/stop")
+def api_discord_stop():
+    return api_queue_stop()
+
+
 def _startup() -> None:
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     bot.start()
@@ -161,6 +197,8 @@ atexit.register(bot.stop)
 
 if __name__ == "__main__":
     _startup()
+    # Localhost-only for v1 (no auth).
     host = os.getenv("FLASK_HOST", "127.0.0.1")
     port = int(os.getenv("FLASK_PORT", "5000"))
+    # use_reloader=False so the Discord thread is not double-started.
     app.run(host=host, port=port, debug=False, use_reloader=False, threaded=True)

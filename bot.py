@@ -1,4 +1,4 @@
-"""Discord voice bot skeleton: env token, join/leave/status (playback next)."""
+"""Discord voice bot: join/leave + FFmpeg playback of the shared queue."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ logger = logging.getLogger("sounddeck.bot")
 
 
 class DiscordBotService:
-    """discord.py client with join/leave/status; playback wired in the next phase."""
+    """Runs discord.py on a dedicated asyncio loop (thread) and exposes sync helpers for Flask."""
 
     def __init__(self, queue: QueueService, sounds: SoundManager) -> None:
         self.queue = queue
@@ -29,6 +29,7 @@ class DiscordBotService:
         intents = discord.Intents.default()
         intents.guilds = True
         intents.voice_states = True
+        # No message_content / slash commands in v1 — UI drives control.
         self.client = discord.Client(intents=intents)
 
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -37,8 +38,12 @@ class DiscordBotService:
         self._voice: discord.VoiceClient | None = None
         self._guild_id: int | None = None
         self._channel_id: int | None = None
+        self._play_lock = asyncio.Lock()
+        self._skip_requested = False
+        self._stop_requested = False
         self._error: str | None = None
 
+        self.queue.add_listener(self._on_queue_change)
         self._register_events()
 
     @property
@@ -50,6 +55,10 @@ class DiscordBotService:
         async def on_ready() -> None:
             logger.info("Discord bot ready as %s", self.client.user)
             self._ready.set()
+
+        @self.client.event
+        async def on_disconnect() -> None:
+            logger.warning("Discord gateway disconnected")
 
     def start(self) -> None:
         if not self.enabled:
@@ -96,8 +105,16 @@ class DiscordBotService:
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
         return future.result(timeout=timeout)
 
+    def _on_queue_change(self) -> None:
+        if not self.enabled or not self._loop or not self._ready.is_set():
+            return
+        if self._voice and self._voice.is_connected() and not self._voice.is_playing():
+            asyncio.run_coroutine_threadsafe(self._pump_queue(), self._loop)
+
     def status(self) -> dict[str, Any]:
         connected = bool(self._voice and self._voice.is_connected())
+        playing = bool(self._voice and self._voice.is_playing())
+        paused = bool(self._voice and self._voice.is_paused())
         guild_name = None
         channel_name = None
         if connected and self._voice and self._voice.channel:
@@ -109,8 +126,8 @@ class DiscordBotService:
             "ready": self._ready.is_set(),
             "error": self._error,
             "connected": connected,
-            "playing": False,
-            "paused": False,
+            "playing": playing,
+            "paused": paused,
             "guildId": str(self._guild_id) if self._guild_id else None,
             "channelId": str(self._channel_id) if self._channel_id else None,
             "guildName": guild_name,
@@ -129,8 +146,17 @@ class DiscordBotService:
         async def _list() -> list[dict[str, Any]]:
             result = []
             for guild in self.client.guilds:
-                channels = [{"id": str(ch.id), "name": ch.name} for ch in guild.voice_channels]
-                result.append({"id": str(guild.id), "name": guild.name, "channels": channels})
+                channels = [
+                    {"id": str(ch.id), "name": ch.name}
+                    for ch in guild.voice_channels
+                ]
+                result.append(
+                    {
+                        "id": str(guild.id),
+                        "name": guild.name,
+                        "channels": channels,
+                    }
+                )
             return result
 
         return self._run(_list())
@@ -148,10 +174,10 @@ class DiscordBotService:
         return self._run(self._leave())
 
     def skip(self) -> dict[str, Any]:
-        raise RuntimeError("Playback not wired yet")
+        return self._run(self._skip())
 
     def stop_playback(self) -> dict[str, Any]:
-        raise RuntimeError("Playback not wired yet")
+        return self._run(self._stop())
 
     async def _join(self, guild_id: int, channel_id: int) -> dict[str, Any]:
         channel = self.client.get_channel(channel_id)
@@ -165,10 +191,12 @@ class DiscordBotService:
         if channel.guild.id != guild_id:
             raise RuntimeError("channel_id does not belong to guild_id")
 
+        self._stop_requested = False
         if self._voice and self._voice.is_connected():
             if self._voice.channel and self._voice.channel.id == channel_id:
                 self._guild_id = guild_id
                 self._channel_id = channel_id
+                await self._pump_queue()
                 return self.status()
             await self._voice.move_to(channel)
         else:
@@ -176,15 +204,86 @@ class DiscordBotService:
 
         self._guild_id = guild_id
         self._channel_id = channel_id
+        await self._pump_queue()
         return self.status()
 
     async def _leave(self) -> dict[str, Any]:
+        self._stop_requested = True
+        self.queue.clear(clear_now_playing=True)
         if self._voice and self._voice.is_connected():
+            if self._voice.is_playing() or self._voice.is_paused():
+                self._voice.stop()
             await self._voice.disconnect()
         self._voice = None
         self._guild_id = None
         self._channel_id = None
         return self.status()
+
+    async def _skip(self) -> dict[str, Any]:
+        self._skip_requested = True
+        if self._voice and (self._voice.is_playing() or self._voice.is_paused()):
+            self._voice.stop()
+        else:
+            await self._pump_queue()
+        return self.status()
+
+    async def _stop(self) -> dict[str, Any]:
+        self._stop_requested = True
+        self.queue.clear(clear_now_playing=True)
+        if self._voice and (self._voice.is_playing() or self._voice.is_paused()):
+            self._voice.stop()
+            # `_after_track` clears `_stop_requested` so it does not auto-advance.
+        else:
+            self._stop_requested = False
+        self.queue.clear_now_playing()
+        return self.status()
+
+    async def _pump_queue(self) -> None:
+        async with self._play_lock:
+            if self._stop_requested:
+                return
+            if not self._voice or not self._voice.is_connected():
+                return
+            if self._voice.is_playing() or self._voice.is_paused():
+                return
+
+            item = self.queue.pop_next()
+            if item is None:
+                self.queue.clear_now_playing()
+                return
+
+            path = item.get("path")
+            if not path or not os.path.exists(path):
+                logger.error("Missing audio file for queue item: %s", item)
+                # Continue with next item.
+                self._loop.create_task(self._pump_queue())  # type: ignore[union-attr]
+                return
+
+            try:
+                source = discord.FFmpegPCMAudio(path)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("FFmpeg source failed for %s: %s", path, exc)
+                self._loop.create_task(self._pump_queue())  # type: ignore[union-attr]
+                return
+
+            def after_play(error: Exception | None) -> None:
+                if error:
+                    logger.error("Playback error: %s", error)
+                if self._loop:
+                    asyncio.run_coroutine_threadsafe(self._after_track(), self._loop)
+
+            self._skip_requested = False
+            self._voice.play(source, after=after_play)
+            logger.info("Playing %s", item.get("title") or path)
+
+    async def _after_track(self) -> None:
+        self.queue.clear_now_playing()
+        if self._stop_requested:
+            self._stop_requested = False
+            return
+        # Whether skip or natural end — advance.
+        self._skip_requested = False
+        await self._pump_queue()
 
 
 def _optional_int(value: str | None) -> int | None:
