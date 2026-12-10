@@ -1,13 +1,23 @@
-"""SoundDeck Flask app — library CRUD + in-memory play queue."""
+"""SoundDeck Flask app — library, queue, Discord join/leave/status."""
 
 from __future__ import annotations
 
+import atexit
+import logging
+import os
 from pathlib import Path
 
+from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, request, send_from_directory
 
+from bot import DiscordBotService
 from queue_service import QueueService
 from sound_manager import SoundManager, SoundManagerError
+
+load_dotenv()
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("sounddeck")
 
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "uploads"
@@ -18,6 +28,7 @@ app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
 
 sounds = SoundManager(upload_dir=UPLOAD_DIR, db_path=DB_PATH)
 queue = QueueService()
+bot = DiscordBotService(queue=queue, sounds=sounds)
 
 
 def _error(message: str, status: int = 400):
@@ -102,6 +113,54 @@ def api_queue_clear():
     return jsonify({"ok": True, **queue.snapshot()})
 
 
-if __name__ == "__main__":
+@app.get("/api/discord/status")
+def api_discord_status():
+    return jsonify({"ok": True, "discord": bot.status(), **queue.snapshot()})
+
+
+@app.get("/api/discord/guilds")
+def api_discord_guilds():
+    try:
+        guilds = bot.list_guilds() if bot.enabled else []
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), 400)
+    return jsonify({"ok": True, "guilds": guilds, "discord": bot.status()})
+
+
+@app.post("/api/discord/join")
+def api_discord_join():
+    data = request.get_json(silent=True) or {}
+    guild_id = data.get("guildId") or data.get("guild_id")
+    channel_id = data.get("channelId") or data.get("channel_id")
+    try:
+        status = bot.join(
+            int(guild_id) if guild_id not in (None, "") else None,
+            int(channel_id) if channel_id not in (None, "") else None,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), 400)
+    return jsonify({"ok": True, "discord": status, **queue.snapshot()})
+
+
+@app.post("/api/discord/leave")
+def api_discord_leave():
+    try:
+        status = bot.leave()
+    except Exception as exc:  # noqa: BLE001
+        return _error(str(exc), 400)
+    return jsonify({"ok": True, "discord": status, **queue.snapshot()})
+
+
+def _startup() -> None:
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    app.run(host="127.0.0.1", port=5000, debug=False, use_reloader=False, threaded=True)
+    bot.start()
+
+
+atexit.register(bot.stop)
+
+
+if __name__ == "__main__":
+    _startup()
+    host = os.getenv("FLASK_HOST", "127.0.0.1")
+    port = int(os.getenv("FLASK_PORT", "5000"))
+    app.run(host=host, port=port, debug=False, use_reloader=False, threaded=True)
