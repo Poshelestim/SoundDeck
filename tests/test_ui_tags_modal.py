@@ -1,4 +1,6 @@
-"""UI contract + optional Selenium coverage for Rename/Tags askText modal."""
+"""UI contract + optional Selenium coverage for Rename/Tags askText modal.
+RU: Контракт UI + опциональный Selenium для модала Rename/Tags (askText).
+"""
 
 from __future__ import annotations
 
@@ -14,12 +16,18 @@ from tests.helpers import make_wav_bytes
 
 
 def _html(flask_client) -> str:
+    """Fetch the index HTML as a UTF-8 string.
+    RU: Загружает HTML главной страницы как UTF-8 строку.
+    """
     res = flask_client.get("/")
     assert res.status_code == 200
     return res.data.decode("utf-8")
 
 
 def test_asktext_modal_markup_and_handlers(flask_client):
+    """Index HTML exposes askText modal and Rename/Tags PATCH handlers.
+    RU: HTML главной содержит модал askText и обработчики Rename/Tags через PATCH.
+    """
     html = _html(flask_client)
 
     assert 'id="text-modal"' in html
@@ -28,10 +36,12 @@ def test_asktext_modal_markup_and_handlers(flask_client):
     assert 'id="text-modal-cancel"' in html
     assert "function askText" in html
     # No live window.prompt(...) calls (comment may still mention the word).
+    # RU: Нет живых вызовов prompt(...) (в комментарии слово может остаться).
     assert re.search(r'(?<![\w.])prompt\s*\(', html) is None
     assert "await askText(" in html
 
     # Rename / Tags go through askText, then PATCH JSON bodies.
+    # RU: Rename / Tags идут через askText, затем PATCH JSON.
     assert "await askText({" in html
     assert 'data-act="rename"' in html
     assert 'data-act="tags"' in html
@@ -48,14 +58,21 @@ def test_asktext_modal_markup_and_handlers(flask_client):
 
 
 def test_api_helper_merges_json_content_type_header(flask_client):
+    """Frontend api() helper keeps Content-Type when merging headers.
+    RU: Хелпер api() сохраняет Content-Type при слиянии заголовков.
+    """
     html = _html(flask_client)
     # Destructure option headers so Content-Type is not clobbered by ...options.
+    # RU: Деструктурируем headers, чтобы ...options не затёр Content-Type.
     assert "const { headers: optionHeaders, ...rest } = options;" in html
     assert 'Content-Type": "application/json"' in html or "Content-Type': 'application/json'" in html
     assert "fetch(path, { ...rest, headers })" in html
 
 
 def test_patch_tags_and_nickname_api_contract(flask_client):
+    """PATCH nickname/tags (incl. invalid tags and missing track) via API.
+    RU: PATCH никнейма/тегов (включая невалидные теги и отсутствующий трек) через API.
+    """
     created = flask_client.post(
         "/api/tracks",
         data={
@@ -102,7 +119,9 @@ def test_patch_tags_and_nickname_api_contract(flask_client):
 
 @pytest.fixture
 def live_app_url(tmp_library):
-    """Background Werkzeug server for Selenium (bot not started)."""
+    """Background Werkzeug server for Selenium (bot not started).
+    RU: Фоновый Werkzeug-сервер для Selenium (бот не запускается).
+    """
     import app as app_module
 
     upload_dir, db_path = tmp_library
@@ -138,6 +157,9 @@ def live_app_url(tmp_library):
 
 @pytest.mark.timeout(30)
 def test_selenium_rename_and_tags_modal(live_app_url):
+    """Selenium: cancel/rename/tags through the in-page askText modal.
+    RU: Selenium: отмена/rename/tags через in-page модал askText.
+    """
     selenium = pytest.importorskip("selenium")
     from selenium import webdriver
     from selenium.webdriver.chrome.options import Options
@@ -158,9 +180,15 @@ def test_selenium_rename_and_tags_modal(live_app_url):
     wait = WebDriverWait(driver, 12)
 
     def first_name():
+        """Read the first library track display name from the DOM.
+        RU: Читает отображаемое имя первого трека библиотеки из DOM.
+        """
         return driver.find_element(By.CSS_SELECTOR, "#track-list > li.item .name").text
 
     def first_chips():
+        """Read tag chips for the first library track.
+        RU: Читает чипы тегов первого трека библиотеки.
+        """
         item = driver.find_element(By.CSS_SELECTOR, "#track-list > li.item")
         return [el.text for el in item.find_elements(By.CSS_SELECTOR, ".tag-chip")]
 
@@ -173,6 +201,7 @@ def test_selenium_rename_and_tags_modal(live_app_url):
         )
 
         # Cancel path: modal opens then closes without saving.
+        # RU: Путь отмены: модал открывается и закрывается без сохранения.
         driver.find_element(By.CSS_SELECTOR, '#track-list > li.item [data-act="rename"]').click()
         wait.until(EC.visibility_of_element_located((By.ID, "text-modal-input")))
         assert "open" in driver.find_element(By.ID, "text-modal").get_attribute("class")
@@ -181,6 +210,7 @@ def test_selenium_rename_and_tags_modal(live_app_url):
         assert first_name() == "LiveSeed"
 
         # Rename via modal OK.
+        # RU: Rename через модал (OK).
         driver.find_element(By.CSS_SELECTOR, '#track-list > li.item [data-act="rename"]').click()
         wait.until(EC.visibility_of_element_located((By.ID, "text-modal-input")))
         inp = driver.find_element(By.ID, "text-modal-input")
@@ -190,6 +220,7 @@ def test_selenium_rename_and_tags_modal(live_app_url):
         wait.until(lambda _d: first_name() == "SeleniumRename")
 
         # Tags via modal OK.
+        # RU: Теги через модал (OK).
         driver.find_element(By.CSS_SELECTOR, '#track-list > li.item [data-act="tags"]').click()
         wait.until(EC.visibility_of_element_located((By.ID, "text-modal-input")))
         inp = driver.find_element(By.ID, "text-modal-input")

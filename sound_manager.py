@@ -1,4 +1,6 @@
-"""Sound library: SQLite metadata + audio files under uploads/."""
+"""Sound library: SQLite metadata + audio files under uploads/.
+RU: Библиотека звуков: метаданные в SQLite + аудиофайлы в uploads/.
+"""
 
 from __future__ import annotations
 
@@ -13,31 +15,49 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 
 class SoundManagerError(Exception):
-    """Domain error with an HTTP-friendly message."""
+    """Domain error with an HTTP-friendly message.
+    RU: Доменная ошибка с сообщением, удобным для HTTP-ответа.
+    """
 
     def __init__(self, message: str, status_code: int = 400) -> None:
+        """Store message and suggested HTTP status code.
+        RU: Сохраняет сообщение и рекомендуемый HTTP-статус.
+        """
         super().__init__(message)
         self.message = message
         self.status_code = status_code
 
 
 class SoundManager:
+    """CRUD for local audio tracks (DB row + file on disk).
+    RU: CRUD локальных аудио-треков (строка в БД + файл на диске).
+    """
+
     def __init__(
         self,
         upload_dir: str | Path = "uploads",
         db_path: str | Path = "sounddeck.db",
     ) -> None:
+        """Open (or create) the upload dir and SQLite schema.
+        RU: Открывает (или создаёт) каталог загрузок и схему SQLite.
+        """
         self.upload_dir = Path(upload_dir)
         self.db_path = Path(db_path)
         self.upload_dir.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
+        """Open a SQLite connection with Row factory.
+        RU: Открывает соединение SQLite с фабрикой Row.
+        """
         conn = sqlite3.connect(self.db_path, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         return conn
 
     def _init_db(self) -> None:
+        """Create the tracks table if it does not exist yet.
+        RU: Создаёт таблицу tracks, если её ещё нет.
+        """
         with self._connect() as conn:
             conn.execute(
                 """
@@ -55,10 +75,16 @@ class SoundManager:
             conn.commit()
 
     def _next_index(self, conn: sqlite3.Connection) -> int:
+        """Allocate the next monotonic library index.
+        RU: Выдаёт следующий монотонный индекс библиотеки.
+        """
         row = conn.execute("SELECT COALESCE(MAX(idx), 0) + 1 AS next_idx FROM tracks").fetchone()
         return int(row["next_idx"])
 
     def _row_to_track(self, row: sqlite3.Row) -> dict[str, Any]:
+        """Convert a DB row into the API track dict.
+        RU: Преобразует строку БД в словарь трека для API.
+        """
         tags = json.loads(row["tags"] or "[]")
         return {
             "id": row["id"],
@@ -73,11 +99,17 @@ class SoundManager:
         }
 
     def list_tracks(self) -> list[dict[str, Any]]:
+        """Return all tracks ordered by library index.
+        RU: Возвращает все треки, отсортированные по индексу библиотеки.
+        """
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM tracks ORDER BY idx ASC").fetchall()
         return [self._row_to_track(row) for row in rows]
 
     def get_track(self, track_id: str) -> dict[str, Any] | None:
+        """Fetch one track by id, or None if missing.
+        RU: Возвращает один трек по id или None, если не найден.
+        """
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
         return self._row_to_track(row) if row else None
@@ -88,6 +120,9 @@ class SoundManager:
         nickname: str | None = None,
         tags: list[str] | None = None,
     ) -> dict[str, Any]:
+        """Validate, save, and register a new uploaded audio file.
+        RU: Проверяет, сохраняет и регистрирует новый загруженный аудиофайл.
+        """
         if file_storage is None or not getattr(file_storage, "filename", None):
             raise SoundManagerError("No file provided", 400)
 
@@ -100,6 +135,7 @@ class SoundManager:
             )
 
         # Bound size when stream supports seeking.
+        # RU: Ограничиваем размер, если поток поддерживает seek.
         try:
             file_storage.stream.seek(0, 2)
             size = file_storage.stream.tell()
@@ -148,6 +184,9 @@ class SoundManager:
         return track
 
     def rename_track(self, track_id: str, nickname: str) -> dict[str, Any]:
+        """Change the display nickname without renaming the stored file.
+        RU: Меняет отображаемый никнейм, не переименовывая файл на диске.
+        """
         nickname = (nickname or "").strip()
         if not nickname:
             raise SoundManagerError("Nickname is required", 400)
@@ -166,6 +205,9 @@ class SoundManager:
         return track
 
     def update_tags(self, track_id: str, tags: list[str] | None) -> dict[str, Any]:
+        """Replace the track's tag list (empty list clears tags).
+        RU: Заменяет список тегов трека (пустой список очищает теги).
+        """
         tag_list = [str(t).strip() for t in (tags or []) if str(t).strip()]
         with self._connect() as conn:
             cur = conn.execute(
@@ -180,6 +222,9 @@ class SoundManager:
         return track
 
     def delete_track(self, track_id: str) -> dict[str, Any]:
+        """Delete DB row and unlink the audio file (with a Windows lock retry).
+        RU: Удаляет строку БД и файл аудио (с повтором при блокировке Windows).
+        """
         track = self.get_track(track_id)
         if track is None:
             raise SoundManagerError("Track not found", 404)
@@ -191,6 +236,7 @@ class SoundManager:
         path = Path(track["path"])
         if path.exists():
             # Windows can briefly keep a lock after media/serve; retry once.
+            # RU: Windows может кратко держать блокировку после раздачи media; один повтор.
             try:
                 path.unlink(missing_ok=True)
             except PermissionError:

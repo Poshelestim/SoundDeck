@@ -1,4 +1,6 @@
-"""Flask API tests via test client (no Discord token)."""
+"""Flask API tests via test client (no Discord token).
+RU: Тесты Flask API через test client (без Discord-токена).
+"""
 
 from __future__ import annotations
 
@@ -8,6 +10,9 @@ from tests.helpers import make_wav_bytes
 
 
 def _upload(client, filename: str = "tone.wav", nickname: str | None = "Tone", tags: str = ""):
+    """POST a multipart track upload to /api/tracks.
+    RU: POST multipart-загрузки трека на /api/tracks.
+    """
     data = {
         "file": (io.BytesIO(make_wav_bytes()), filename),
     }
@@ -23,10 +28,14 @@ def _upload(client, filename: str = "tone.wav", nickname: str | None = "Tone", t
 
 
 def test_index_ok(flask_client):
+    """Index page loads and uses askText modal instead of window.prompt.
+    RU: Главная страница открывается и использует модал askText вместо window.prompt.
+    """
     res = flask_client.get("/")
     assert res.status_code == 200
     assert b"SoundDeck" in res.data
     # Rename/Tags must use in-page askText modal — window.prompt is often blocked.
+    # RU: Rename/Tags должны использовать askText — window.prompt часто блокируется.
     html = res.data.decode("utf-8")
     assert "function askText" in html
     assert 'id="text-modal"' in html
@@ -35,6 +44,9 @@ def test_index_ok(flask_client):
 
 
 def test_tracks_crud_and_media(flask_client):
+    """Exercise track create/list/media/rename/tags/delete via the HTTP API.
+    RU: Проверяет create/list/media/rename/tags/delete треков через HTTP API.
+    """
     empty = flask_client.get("/api/tracks")
     assert empty.status_code == 200
     assert empty.get_json()["tracks"] == []
@@ -98,6 +110,9 @@ def test_tracks_crud_and_media(flask_client):
 
 
 def test_upload_and_update_tags(flask_client):
+    """Upload with comma tags and PATCH normalized tag lists.
+    RU: Загрузка с тегами через запятую и PATCH нормализованных списков тегов.
+    """
     created = _upload(flask_client, nickname="Tagged", tags=" a , b,,c ")
     assert created.status_code == 201
     track = created.get_json()["track"]
@@ -115,6 +130,9 @@ def test_upload_and_update_tags(flask_client):
 
 
 def test_queue_endpoints(flask_client):
+    """Cover enqueue/list/remove/clear queue HTTP endpoints.
+    RU: Покрывает HTTP-эндпоинты enqueue/list/remove/clear очереди.
+    """
     track = _upload(flask_client).get_json()["track"]
 
     missing = flask_client.post("/api/queue", json={})
@@ -140,6 +158,9 @@ def test_queue_endpoints(flask_client):
 
 
 def test_delete_track_removes_from_queue(flask_client):
+    """Deleting a library track also removes it from the play queue.
+    RU: Удаление трека библиотеки также убирает его из очереди воспроизведения.
+    """
     track = _upload(flask_client).get_json()["track"]
     flask_client.post("/api/queue", json={"trackId": track["id"]})
     flask_client.delete(f"/api/tracks/{track['id']}")
@@ -147,6 +168,9 @@ def test_delete_track_removes_from_queue(flask_client):
 
 
 def test_discord_status_without_token(flask_client):
+    """Discord status reports disabled when no token is configured.
+    RU: Статус Discord показывает disabled без настроенного токена.
+    """
     res = flask_client.get("/api/discord/status")
     assert res.status_code == 200
     data = res.get_json()
@@ -157,12 +181,18 @@ def test_discord_status_without_token(flask_client):
 
 
 def test_discord_guilds_empty_without_token(flask_client):
+    """Guild list is empty when the bot is disabled.
+    RU: Список серверов пуст, когда бот выключен.
+    """
     res = flask_client.get("/api/discord/guilds")
     assert res.status_code == 200
     assert res.get_json()["guilds"] == []
 
 
 def test_discord_join_without_token(flask_client):
+    """Join fails with a clear error when DISCORD_TOKEN is missing.
+    RU: Join падает с понятной ошибкой, если нет DISCORD_TOKEN.
+    """
     res = flask_client.post(
         "/api/discord/join",
         json={"guildId": "1", "channelId": "2"},
@@ -172,6 +202,9 @@ def test_discord_join_without_token(flask_client):
 
 
 def test_queue_skip_stop_without_token(flask_client):
+    """Skip/stop return 400 when Discord bot is disabled.
+    RU: Skip/stop возвращают 400, когда Discord-бот выключен.
+    """
     skip = flask_client.post("/api/queue/skip")
     assert skip.status_code == 400
     stop = flask_client.post("/api/queue/stop")
@@ -179,7 +212,11 @@ def test_queue_skip_stop_without_token(flask_client):
 
 
 def test_leave_without_token_ok(flask_client):
+    """Leave short-circuits cleanly when the bot is disabled / has no loop.
+    RU: Leave корректно завершается, когда бот выключен / нет loop.
+    """
     # leave() short-circuits when bot disabled / no loop.
+    # RU: leave() коротко замыкается без бота / без loop.
     res = flask_client.post("/api/discord/leave")
     assert res.status_code == 200
     assert res.get_json()["discord"]["enabled"] is False

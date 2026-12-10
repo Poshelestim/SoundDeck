@@ -1,4 +1,6 @@
-"""In-memory QueueService unit tests."""
+"""In-memory QueueService unit tests.
+RU: Юнит-тесты QueueService в памяти.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +8,9 @@ from queue_service import QueueService
 
 
 def _track(track_id: str = "t1", title: str = "One") -> dict:
+    """Build a minimal track dict for enqueue helpers.
+    RU: Собирает минимальный словарь трека для хелперов enqueue.
+    """
     return {
         "id": track_id,
         "nickname": title,
@@ -16,6 +21,9 @@ def _track(track_id: str = "t1", title: str = "One") -> dict:
 
 
 def test_enqueue_and_snapshot(queue_service: QueueService):
+    """Enqueue one item and verify snapshot fields.
+    RU: Ставит один элемент и проверяет поля snapshot.
+    """
     item = queue_service.enqueue(_track())
     snap = queue_service.snapshot()
     assert snap["nowPlaying"] is None
@@ -26,6 +34,9 @@ def test_enqueue_and_snapshot(queue_service: QueueService):
 
 
 def test_remove_and_clear(queue_service: QueueService):
+    """Remove by itemId and clear remaining pending items.
+    RU: Удаляет по itemId и очищает оставшиеся ожидающие элементы.
+    """
     a = queue_service.enqueue(_track("a", "A"))
     b = queue_service.enqueue(_track("b", "B"))
     assert queue_service.remove(a["itemId"]) is True
@@ -38,6 +49,9 @@ def test_remove_and_clear(queue_service: QueueService):
 
 
 def test_pop_next_sets_now_playing(queue_service: QueueService):
+    """pop_next promotes the head item into nowPlaying.
+    RU: pop_next переносит головной элемент в nowPlaying.
+    """
     queue_service.enqueue(_track("a", "A"))
     queue_service.enqueue(_track("b", "B"))
 
@@ -57,6 +71,9 @@ def test_pop_next_sets_now_playing(queue_service: QueueService):
 
 
 def test_clear_can_drop_now_playing(queue_service: QueueService):
+    """clear(clear_now_playing=True) wipes both queue and nowPlaying.
+    RU: clear(clear_now_playing=True) очищает и очередь, и nowPlaying.
+    """
     queue_service.enqueue(_track("a", "A"))
     queue_service.pop_next()
     queue_service.enqueue(_track("b", "B"))
@@ -67,6 +84,9 @@ def test_clear_can_drop_now_playing(queue_service: QueueService):
 
 
 def test_clear_preserves_now_playing_by_default(queue_service: QueueService):
+    """Default clear keeps nowPlaying while dropping pending items.
+    RU: clear по умолчанию сохраняет nowPlaying и сбрасывает ожидающие элементы.
+    """
     queue_service.enqueue(_track("a", "A"))
     queue_service.pop_next()
     queue_service.enqueue(_track("b", "B"))
@@ -77,6 +97,9 @@ def test_clear_preserves_now_playing_by_default(queue_service: QueueService):
 
 
 def test_remove_track_drops_queue_and_now_playing(queue_service: QueueService):
+    """remove_track drops matching nowPlaying and queued items.
+    RU: remove_track убирает совпадающие nowPlaying и элементы очереди.
+    """
     queue_service.enqueue(_track("a", "A"))
     queue_service.enqueue(_track("b", "B"))
     queue_service.pop_next()  # now playing A, queue has B
@@ -87,6 +110,9 @@ def test_remove_track_drops_queue_and_now_playing(queue_service: QueueService):
 
 
 def test_clear_now_playing_helper(queue_service: QueueService):
+    """clear_now_playing only clears the current marker.
+    RU: clear_now_playing сбрасывает только текущий маркер.
+    """
     queue_service.enqueue(_track())
     queue_service.pop_next()
     queue_service.clear_now_playing()
@@ -94,6 +120,9 @@ def test_clear_now_playing_helper(queue_service: QueueService):
 
 
 def test_listener_notified_on_enqueue(queue_service: QueueService):
+    """Listeners are notified after enqueue.
+    RU: Слушатели уведомляются после enqueue.
+    """
     calls = []
     queue_service.add_listener(lambda: calls.append(1))
     queue_service.enqueue(_track())
@@ -101,6 +130,9 @@ def test_listener_notified_on_enqueue(queue_service: QueueService):
 
 
 def test_has_pending(queue_service: QueueService):
+    """has_pending reflects whether queued items remain.
+    RU: has_pending отражает наличие ожидающих элементов.
+    """
     assert queue_service.has_pending() is False
     queue_service.enqueue(_track())
     assert queue_service.has_pending() is True

@@ -1,4 +1,6 @@
-"""SoundDeck local UI + JSON API. Flask thread + Discord asyncio bot in one process."""
+"""SoundDeck local UI + JSON API. Flask thread + Discord asyncio bot in one process.
+RU: Локальный UI и JSON API SoundDeck. Поток Flask + asyncio-бот Discord в одном процессе.
+"""
 
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ logger = logging.getLogger("sounddeck")
 BASE_DIR = Path(__file__).resolve().parent
 
 # Module-level handles rebound by create_app() / tests.
+# RU: Модульные хендлы, которые create_app()/тесты переназначают.
 UPLOAD_DIR = BASE_DIR / "uploads"
 DB_PATH = BASE_DIR / "sounddeck.db"
 sounds: SoundManager
@@ -37,8 +40,10 @@ def create_app(
     start_bot: bool = False,
 ) -> Flask:
     """Build (or rebuild) the Flask app and shared services.
+    RU: Собирает (или пересобирает) Flask-приложение и общие сервисы.
 
     Tests pass temporary upload/db paths. Production uses defaults under BASE_DIR.
+    RU: В тестах — временные пути upload/db; в проде — значения по умолчанию под BASE_DIR.
     """
     global UPLOAD_DIR, DB_PATH, sounds, queue, bot, app
 
@@ -63,11 +68,16 @@ def create_app(
 
 
 def _error(message: str, status: int = 400):
+    """Return a JSON error payload with the given HTTP status.
+    RU: Возвращает JSON с ошибкой и указанным HTTP-статусом.
+    """
     return jsonify({"ok": False, "error": message}), status
 
 
 def _parse_tags(raw) -> list[str]:
-    """Accept comma-separated string or JSON list of tag strings."""
+    """Normalize tags from a comma-separated string or JSON list.
+    RU: Нормализует теги из строки через запятую или JSON-списка.
+    """
     if raw is None:
         return []
     if isinstance(raw, list):
@@ -78,20 +88,36 @@ def _parse_tags(raw) -> list[str]:
 
 
 def _register_routes(flask_app: Flask) -> None:
+    """Attach HTTP routes and error handlers to the Flask app.
+    RU: Вешает HTTP-маршруты и обработчики ошибок на Flask-приложение.
+    """
+
     @flask_app.errorhandler(SoundManagerError)
     def handle_sound_error(exc: SoundManagerError):
+        """Map SoundManagerError to a JSON HTTP error response.
+        RU: Преобразует SoundManagerError в JSON HTTP-ответ с ошибкой.
+        """
         return _error(exc.message, exc.status_code)
 
     @flask_app.get("/")
     def index():
+        """Serve the main soundboard HTML page.
+        RU: Отдаёт главную HTML-страницу саундборда.
+        """
         return render_template("index.html")
 
     @flask_app.get("/api/tracks")
     def api_list_tracks():
+        """List all library tracks as JSON.
+        RU: Возвращает список всех треков библиотеки в JSON.
+        """
         return jsonify({"ok": True, "tracks": sounds.list_tracks()})
 
     @flask_app.post("/api/tracks")
     def api_add_track():
+        """Upload a new audio file into the library (optional nickname/tags).
+        RU: Загружает новый аудиофайл в библиотеку (никнейм/теги необязательны).
+        """
         file = request.files.get("file")
         nickname = request.form.get("nickname")
         tags = _parse_tags(request.form.get("tags", ""))
@@ -100,6 +126,9 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.patch("/api/tracks/<track_id>")
     def api_update_track(track_id: str):
+        """Update track nickname and/or tags via JSON body.
+        RU: Обновляет никнейм и/или теги трека через JSON-тело.
+        """
         data = request.get_json(silent=True) or {}
         if "nickname" not in data and "tags" not in data:
             return _error("nickname or tags is required")
@@ -112,9 +141,13 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.delete("/api/tracks/<track_id>")
     def api_delete_track(track_id: str):
+        """Delete a track from library/queue; skip if it was playing.
+        RU: Удаляет трек из библиотеки/очереди; делает skip, если он играл.
+        """
         track = sounds.delete_track(track_id)
         queue.remove_track(track_id)
         # If deleted track was playing, skip to next.
+        # RU: Если удалённый трек играл — переходим к следующему.
         status = bot.status()
         if status.get("playing") and status.get("connected"):
             try:
@@ -125,14 +158,23 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.get("/media/<path:filename>")
     def media(filename: str):
+        """Serve an uploaded audio file for browser preview.
+        RU: Отдаёт загруженный аудиофайл для превью в браузере.
+        """
         return send_from_directory(UPLOAD_DIR, filename)
 
     @flask_app.get("/api/queue")
     def api_queue():
+        """Return the current Discord play queue snapshot.
+        RU: Возвращает снимок текущей очереди воспроизведения Discord.
+        """
         return jsonify({"ok": True, **queue.snapshot()})
 
     @flask_app.post("/api/queue")
     def api_enqueue():
+        """Enqueue a library track for Discord playback.
+        RU: Ставит трек из библиотеки в очередь Discord.
+        """
         data = request.get_json(silent=True) or {}
         track_id = data.get("trackId") or data.get("track_id")
         if not track_id:
@@ -142,21 +184,31 @@ def _register_routes(flask_app: Flask) -> None:
             return _error("Track not found", 404)
         item = queue.enqueue(track)
         # Queue listener kicks Discord playback when the bot is already in a VC.
+        # RU: Слушатель очереди запускает воспроизведение, если бот уже в голосовом канале.
         return jsonify({"ok": True, "item": item, **queue.snapshot()}), 201
 
     @flask_app.delete("/api/queue/<item_id>")
     def api_dequeue(item_id: str):
+        """Remove one item from the play queue by itemId.
+        RU: Удаляет один элемент из очереди по itemId.
+        """
         if not queue.remove(item_id):
             return _error("Queue item not found", 404)
         return jsonify({"ok": True, **queue.snapshot()})
 
     @flask_app.post("/api/queue/clear")
     def api_queue_clear():
+        """Clear pending queue items without stopping now-playing.
+        RU: Очищает ожидающие элементы очереди, не останавливая текущий трек.
+        """
         queue.clear(clear_now_playing=False)
         return jsonify({"ok": True, **queue.snapshot()})
 
     @flask_app.post("/api/queue/skip")
     def api_queue_skip():
+        """Skip the currently playing Discord track.
+        RU: Пропускает текущий играющий трек в Discord.
+        """
         try:
             status = bot.skip()
         except Exception as exc:  # noqa: BLE001
@@ -165,6 +217,9 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.post("/api/queue/stop")
     def api_queue_stop():
+        """Stop Discord playback and clear the queue.
+        RU: Останавливает воспроизведение Discord и очищает очередь.
+        """
         try:
             status = bot.stop_playback()
         except Exception as exc:  # noqa: BLE001
@@ -173,10 +228,16 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.get("/api/discord/status")
     def api_discord_status():
+        """Return Discord bot connection/playback status plus queue snapshot.
+        RU: Возвращает статус бота Discord (связь/воспроизведение) и снимок очереди.
+        """
         return jsonify({"ok": True, "discord": bot.status(), **queue.snapshot()})
 
     @flask_app.get("/api/discord/guilds")
     def api_discord_guilds():
+        """List Discord guilds and voice channels visible to the bot.
+        RU: Список серверов Discord и голосовых каналов, видимых боту.
+        """
         try:
             guilds = bot.list_guilds() if bot.enabled else []
         except Exception as exc:  # noqa: BLE001
@@ -185,6 +246,9 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.post("/api/discord/join")
     def api_discord_join():
+        """Join a Discord voice channel (guildId/channelId or .env defaults).
+        RU: Подключается к голосовому каналу Discord (guildId/channelId или значения из .env).
+        """
         data = request.get_json(silent=True) or {}
         guild_id = data.get("guildId") or data.get("guild_id")
         channel_id = data.get("channelId") or data.get("channel_id")
@@ -199,6 +263,9 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.post("/api/discord/leave")
     def api_discord_leave():
+        """Leave the current Discord voice channel and clear playback state.
+        RU: Выходит из текущего голосового канала Discord и сбрасывает состояние воспроизведения.
+        """
         try:
             status = bot.leave()
         except Exception as exc:  # noqa: BLE001
@@ -207,19 +274,29 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.post("/api/discord/skip")
     def api_discord_skip():
+        """Alias for queue skip under the Discord API prefix.
+        RU: Алиас skip очереди под префиксом Discord API.
+        """
         return api_queue_skip()
 
     @flask_app.post("/api/discord/stop")
     def api_discord_stop():
+        """Alias for queue stop under the Discord API prefix.
+        RU: Алиас stop очереди под префиксом Discord API.
+        """
         return api_queue_stop()
 
 
 def _startup() -> None:
+    """Prepare uploads dir and start the Discord bot for the __main__ entrypoint.
+    RU: Готовит каталог uploads и запускает Discord-бота для точки входа __main__.
+    """
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     bot.start()
 
 
 # Default app instance for `flask run` / imports; bot starts only via __main__.
+# RU: Экземпляр приложения по умолчанию для `flask run`/импортов; бот стартует только из __main__.
 create_app(start_bot=False)
 atexit.register(lambda: bot.stop() if bot else None)
 
@@ -227,7 +304,9 @@ atexit.register(lambda: bot.stop() if bot else None)
 if __name__ == "__main__":
     _startup()
     # Localhost-only for v1 (no auth).
+    # RU: В v1 слушаем только localhost (без авторизации).
     host = os.getenv("FLASK_HOST", "127.0.0.1")
     port = int(os.getenv("FLASK_PORT", "5000"))
     # use_reloader=False so the Discord thread is not double-started.
+    # RU: use_reloader=False, чтобы поток Discord не стартовал дважды.
     app.run(host=host, port=port, debug=False, use_reloader=False, threaded=True)

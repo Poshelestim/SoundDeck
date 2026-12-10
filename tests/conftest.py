@@ -1,4 +1,6 @@
-"""Shared pytest fixtures — hermetic temp DB/uploads, no Discord token."""
+"""Shared pytest fixtures — hermetic temp DB/uploads, no Discord token.
+RU: Общие фикстуры pytest — временные DB/uploads, без Discord-токена.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +16,9 @@ from tests.helpers import make_wav_bytes
 
 @pytest.fixture(autouse=True)
 def _clear_discord_env(monkeypatch):
+    """Ensure Discord env vars are unset for hermetic offline tests.
+    RU: Гарантирует отсутствие Discord env-переменных для офлайн-тестов.
+    """
     for key in (
         "DISCORD_TOKEN",
         "DISCORD_GUILD_ID",
@@ -24,12 +29,17 @@ def _clear_discord_env(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _mock_discord_client(monkeypatch):
-    """Never construct a real discord.Client during tests."""
+    """Never construct a real discord.Client during tests.
+    RU: Не создавать реальный discord.Client в тестах.
+    """
     fake = MagicMock(name="DiscordClient")
     fake.user = None
     fake.guilds = []
 
     def _factory(*_args, **_kwargs):
+        """Return the shared fake Discord client instance.
+        RU: Возвращает общий фейковый экземпляр Discord-клиента.
+        """
         return fake
 
     monkeypatch.setattr("discord.Client", _factory)
@@ -39,6 +49,9 @@ def _mock_discord_client(monkeypatch):
 
 @pytest.fixture
 def tmp_library(tmp_path: Path):
+    """Provide isolated upload_dir + db_path under pytest tmp_path.
+    RU: Даёт изолированные upload_dir + db_path под tmp_path pytest.
+    """
     upload_dir = tmp_path / "uploads"
     db_path = tmp_path / "sounddeck.db"
     upload_dir.mkdir()
@@ -47,6 +60,9 @@ def tmp_library(tmp_path: Path):
 
 @pytest.fixture
 def sound_manager(tmp_library):
+    """SoundManager bound to the temporary library paths.
+    RU: SoundManager, привязанный к временным путям библиотеки.
+    """
     from sound_manager import SoundManager
 
     upload_dir, db_path = tmp_library
@@ -55,6 +71,9 @@ def sound_manager(tmp_library):
 
 @pytest.fixture
 def queue_service():
+    """Fresh in-memory QueueService instance.
+    RU: Свежий экземпляр QueueService в памяти.
+    """
     from queue_service import QueueService
 
     return QueueService()
@@ -62,12 +81,22 @@ def queue_service():
 
 @pytest.fixture
 def wav_bytes():
+    """Raw WAV bytes used by upload fixtures.
+    RU: Сырые байты WAV для фикстур загрузки.
+    """
     return make_wav_bytes()
 
 
 @pytest.fixture
 def wav_file_storage(wav_bytes):
+    """Factory that builds Werkzeug FileStorage WAV uploads.
+    RU: Фабрика Werkzeug FileStorage для WAV-загрузок.
+    """
+
     def _factory(filename: str = "tone.wav") -> FileStorage:
+        """Create a FileStorage with the shared WAV payload.
+        RU: Создаёт FileStorage с общим WAV-содержимым.
+        """
         return FileStorage(
             stream=io.BytesIO(wav_bytes),
             filename=filename,
@@ -79,6 +108,9 @@ def wav_file_storage(wav_bytes):
 
 @pytest.fixture
 def sample_track(sound_manager, wav_file_storage):
+    """Pre-inserted library track for rename/tags/delete tests.
+    RU: Заранее вставленный трек библиотеки для тестов rename/tags/delete.
+    """
     return sound_manager.add_track(
         wav_file_storage("hello.wav"),
         nickname="Hello",
@@ -88,7 +120,9 @@ def sample_track(sound_manager, wav_file_storage):
 
 @pytest.fixture
 def flask_client(tmp_library):
-    """Flask test client bound to temp upload/db; Discord bot not started."""
+    """Flask test client bound to temp upload/db; Discord bot not started.
+    RU: Flask test client на временных upload/db; Discord-бот не запускается.
+    """
     import app as app_module
 
     upload_dir, db_path = tmp_library

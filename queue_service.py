@@ -1,4 +1,6 @@
-"""In-memory play queue shared by Flask and the Discord bot."""
+"""In-memory play queue shared by Flask and the Discord bot.
+RU: Очередь воспроизведения в памяти, общая для Flask и Discord-бота.
+"""
 
 from __future__ import annotations
 
@@ -8,16 +10,29 @@ from typing import Any, Callable
 
 
 class QueueService:
+    """Thread-safe FIFO queue with optional now-playing marker and listeners.
+    RU: Потокобезопасная FIFO-очередь с маркером now-playing и слушателями.
+    """
+
     def __init__(self) -> None:
+        """Initialize empty queue state and listener list.
+        RU: Инициализирует пустое состояние очереди и список слушателей.
+        """
         self._lock = threading.RLock()
         self._items: list[dict[str, Any]] = []
         self._now_playing: dict[str, Any] | None = None
         self._on_change: list[Callable[[], None]] = []
 
     def add_listener(self, callback: Callable[[], None]) -> None:
+        """Register a callback invoked after queue mutations.
+        RU: Регистрирует колбэк, вызываемый после изменений очереди.
+        """
         self._on_change.append(callback)
 
     def _notify(self) -> None:
+        """Notify all listeners; swallow individual callback errors.
+        RU: Уведомляет всех слушателей; ошибки отдельных колбэков игнорирует.
+        """
         for callback in list(self._on_change):
             try:
                 callback()
@@ -25,6 +40,9 @@ class QueueService:
                 pass
 
     def snapshot(self) -> dict[str, Any]:
+        """Return a deep-ish copy of nowPlaying + pending queue items.
+        RU: Возвращает копию nowPlaying и ожидающих элементов очереди.
+        """
         with self._lock:
             return {
                 "nowPlaying": dict(self._now_playing) if self._now_playing else None,
@@ -32,6 +50,9 @@ class QueueService:
             }
 
     def enqueue(self, track: dict[str, Any]) -> dict[str, Any]:
+        """Append a library track as a queue item and notify listeners.
+        RU: Добавляет трек библиотеки в очередь и уведомляет слушателей.
+        """
         item = {
             "itemId": uuid.uuid4().hex,
             "trackId": track["id"],
@@ -47,6 +68,9 @@ class QueueService:
         return payload
 
     def remove(self, item_id: str) -> bool:
+        """Remove one queued item by itemId; return whether anything changed.
+        RU: Удаляет один элемент по itemId; возвращает, было ли изменение.
+        """
         with self._lock:
             before = len(self._items)
             self._items = [item for item in self._items if item["itemId"] != item_id]
@@ -56,6 +80,9 @@ class QueueService:
         return removed
 
     def clear(self, *, clear_now_playing: bool = False) -> None:
+        """Clear pending items; optionally also clear now-playing.
+        RU: Очищает ожидающие элементы; опционально также now-playing.
+        """
         with self._lock:
             self._items.clear()
             if clear_now_playing:
@@ -63,7 +90,9 @@ class QueueService:
         self._notify()
 
     def remove_track(self, track_id: str) -> None:
-        """Drop queued items (and now-playing marker) for a deleted library track."""
+        """Drop queued items (and now-playing marker) for a deleted library track.
+        RU: Убирает из очереди (и now-playing) элементы удалённого трека библиотеки.
+        """
         with self._lock:
             self._items = [item for item in self._items if item["trackId"] != track_id]
             if self._now_playing and self._now_playing.get("trackId") == track_id:
@@ -71,6 +100,9 @@ class QueueService:
         self._notify()
 
     def pop_next(self) -> dict[str, Any] | None:
+        """Pop the next item into now-playing, or clear now-playing if empty.
+        RU: Достаёт следующий элемент в now-playing или сбрасывает его, если очередь пуста.
+        """
         with self._lock:
             if not self._items:
                 self._now_playing = None
@@ -82,15 +114,24 @@ class QueueService:
         return item
 
     def set_now_playing(self, item: dict[str, Any] | None) -> None:
+        """Explicitly set or clear the now-playing marker.
+        RU: Явно задаёт или сбрасывает маркер now-playing.
+        """
         with self._lock:
             self._now_playing = dict(item) if item else None
         self._notify()
 
     def clear_now_playing(self) -> None:
+        """Clear only the now-playing marker.
+        RU: Сбрасывает только маркер now-playing.
+        """
         with self._lock:
             self._now_playing = None
         self._notify()
 
     def has_pending(self) -> bool:
+        """Return True if there are queued items waiting to play.
+        RU: True, если в очереди есть ожидающие элементы.
+        """
         with self._lock:
             return bool(self._items)

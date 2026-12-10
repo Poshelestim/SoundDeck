@@ -1,4 +1,6 @@
-"""Discord voice bot: join/leave + FFmpeg playback of the shared queue."""
+"""Discord voice bot: join/leave + FFmpeg playback of the shared queue.
+RU: Discord voice-бот: join/leave + воспроизведение общей очереди через FFmpeg.
+"""
 
 from __future__ import annotations
 
@@ -18,12 +20,18 @@ logger = logging.getLogger("sounddeck.bot")
 
 class DiscordBotService:
     """Runs discord.py on a dedicated asyncio loop (thread) and exposes sync helpers for Flask.
+    RU: Запускает discord.py на отдельном asyncio-цикле (поток) и даёт sync-хелперы для Flask.
 
     Construction is side-effect free: no gateway thread, no event-loop binding.
     Call start() only from the real process entrypoint.
+    RU: Конструктор без побочных эффектов: без gateway-потока и привязки event loop.
+    Вызывайте start() только из реальной точки входа процесса.
     """
 
     def __init__(self, queue: QueueService, sounds: SoundManager) -> None:
+        """Wire queue/sounds and read Discord env; do not start the gateway yet.
+        RU: Связывает очередь/библиотеку и читает env Discord; gateway ещё не стартует.
+        """
         self.queue = queue
         self.sounds = sounds
         self.token = (os.getenv("DISCORD_TOKEN") or "").strip()
@@ -34,6 +42,7 @@ class DiscordBotService:
         self._intents.guilds = True
         self._intents.voice_states = True
         # Lazy: creating Client at import/init can bind an asyncio loop and break tests.
+        # RU: Лениво: создание Client при import/init может привязать loop и сломать тесты.
         self.client: discord.Client | None = None
 
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -52,26 +61,44 @@ class DiscordBotService:
 
     @property
     def enabled(self) -> bool:
+        """True when DISCORD_TOKEN is present.
+        RU: True, если задан DISCORD_TOKEN.
+        """
         return bool(self.token)
 
     def _ensure_client(self) -> discord.Client:
+        """Lazily construct the discord.Client and register events.
+        RU: Лениво создаёт discord.Client и регистрирует события.
+        """
         if self.client is None:
             self.client = discord.Client(intents=self._intents)
             self._register_events(self.client)
         return self.client
 
     def _register_events(self, client: discord.Client) -> None:
+        """Attach on_ready / on_disconnect handlers to the client.
+        RU: Вешает обработчики on_ready / on_disconnect на клиент.
+        """
+
         @client.event
         async def on_ready() -> None:
+            """Mark the bot ready when the Discord gateway connects.
+            RU: Помечает бота готовым при подключении к Discord gateway.
+            """
             logger.info("Discord bot ready as %s", client.user)
             self._ready.set()
 
         @client.event
         async def on_disconnect() -> None:
+            """Log Discord gateway disconnects.
+            RU: Логирует отключения Discord gateway.
+            """
             logger.warning("Discord gateway disconnected")
 
     def _ensure_play_lock(self) -> asyncio.Lock:
-        """Create the lock on the currently running loop (never at __init__)."""
+        """Create the play lock on the currently running loop (never at __init__).
+        RU: Создаёт lock воспроизведения на текущем loop (никогда в __init__).
+        """
         loop = asyncio.get_running_loop()
         if self._play_lock is None or self._play_lock_loop is not loop:
             self._play_lock = asyncio.Lock()
@@ -79,6 +106,9 @@ class DiscordBotService:
         return self._play_lock
 
     def start(self) -> None:
+        """Start the Discord gateway thread when a token is configured.
+        RU: Запускает поток Discord gateway, если токен задан.
+        """
         if not self.enabled:
             logger.warning("DISCORD_TOKEN not set — Discord bot disabled")
             return
@@ -88,6 +118,9 @@ class DiscordBotService:
         client = self._ensure_client()
 
         def runner() -> None:
+            """Run the discord.py client on a private event loop.
+            RU: Запускает клиент discord.py на собственном event loop.
+            """
             self._loop = asyncio.new_event_loop()
             asyncio.set_event_loop(self._loop)
             try:
@@ -102,10 +135,16 @@ class DiscordBotService:
         self._thread.start()
 
     def stop(self) -> None:
+        """Leave voice and close the Discord client from another thread.
+        RU: Выходит из voice и закрывает Discord-клиент из другого потока.
+        """
         if not self._loop or not self.enabled:
             return
 
         async def _close() -> None:
+            """Async shutdown: leave VC then close the client.
+            RU: Асинхронное завершение: leave VC, затем закрытие клиента.
+            """
             await self._leave()
             if self.client is not None:
                 await self.client.close()
@@ -117,6 +156,9 @@ class DiscordBotService:
             logger.exception("Error while stopping Discord bot")
 
     def _run(self, coro, timeout: float = 30.0):
+        """Run a coroutine on the bot loop and wait for the result.
+        RU: Выполняет корутину на loop бота и ждёт результат.
+        """
         if not self.enabled:
             coro.close()
             raise RuntimeError("Discord bot disabled (missing DISCORD_TOKEN)")
@@ -130,12 +172,18 @@ class DiscordBotService:
         return future.result(timeout=timeout)
 
     def _on_queue_change(self) -> None:
+        """Kick playback when the queue changes and the bot is idle in VC.
+        RU: Запускает воспроизведение при изменении очереди, если бот в VC и простаивает.
+        """
         if not self.enabled or not self._loop or not self._ready.is_set():
             return
         if self._voice and self._voice.is_connected() and not self._voice.is_playing():
             asyncio.run_coroutine_threadsafe(self._pump_queue(), self._loop)
 
     def status(self) -> dict[str, Any]:
+        """Build a JSON-friendly Discord status snapshot for the UI/API.
+        RU: Собирает JSON-снимок статуса Discord для UI/API.
+        """
         connected = bool(self._voice and self._voice.is_connected())
         playing = bool(self._voice and self._voice.is_playing())
         paused = bool(self._voice and self._voice.is_paused())
@@ -167,10 +215,16 @@ class DiscordBotService:
         }
 
     def list_guilds(self) -> list[dict[str, Any]]:
+        """List guilds and their voice channels visible to the bot.
+        RU: Список серверов и их голосовых каналов, видимых боту.
+        """
         if not self.enabled or not self._ready.is_set() or self.client is None:
             return []
 
         async def _list() -> list[dict[str, Any]]:
+            """Collect guild/channel metadata on the bot loop.
+            RU: Собирает метаданные guild/channel на loop бота.
+            """
             assert self.client is not None
             result = []
             for guild in self.client.guilds:
@@ -190,6 +244,9 @@ class DiscordBotService:
         return self._run(_list())
 
     def join(self, guild_id: int | None = None, channel_id: int | None = None) -> dict[str, Any]:
+        """Join a voice channel (args or DISCORD_* defaults) and pump the queue.
+        RU: Входит в голосовой канал (аргументы или DISCORD_* по умолчанию) и качает очередь.
+        """
         guild_id = guild_id or self.default_guild_id
         channel_id = channel_id or self.default_channel_id
         if guild_id is None or channel_id is None:
@@ -197,17 +254,29 @@ class DiscordBotService:
         return self._run(self._join(guild_id, channel_id))
 
     def leave(self) -> dict[str, Any]:
+        """Leave voice and clear queue/playback state.
+        RU: Выходит из voice и очищает очередь/состояние воспроизведения.
+        """
         if not self.enabled or not self._loop:
             return self.status()
         return self._run(self._leave())
 
     def skip(self) -> dict[str, Any]:
+        """Skip the current track (or advance if nothing is playing).
+        RU: Пропускает текущий трек (или продвигает очередь, если ничего не играет).
+        """
         return self._run(self._skip())
 
     def stop_playback(self) -> dict[str, Any]:
+        """Stop playback and clear the queue.
+        RU: Останавливает воспроизведение и очищает очередь.
+        """
         return self._run(self._stop())
 
     async def _join(self, guild_id: int, channel_id: int) -> dict[str, Any]:
+        """Connect or move to the target voice channel, then pump the queue.
+        RU: Подключается или переходит в целевой voice-канал, затем качает очередь.
+        """
         client = self._ensure_client()
         channel = client.get_channel(channel_id)
         if channel is None:
@@ -237,6 +306,9 @@ class DiscordBotService:
         return self.status()
 
     async def _leave(self) -> dict[str, Any]:
+        """Disconnect from voice and wipe queue + now-playing.
+        RU: Отключается от voice и очищает очередь + now-playing.
+        """
         self._stop_requested = True
         self.queue.clear(clear_now_playing=True)
         if self._voice and self._voice.is_connected():
@@ -249,6 +321,9 @@ class DiscordBotService:
         return self.status()
 
     async def _skip(self) -> dict[str, Any]:
+        """Request skip: stop current audio or pump next if idle.
+        RU: Запрос skip: останавливает текущее аудио или качает следующее, если простаивает.
+        """
         self._skip_requested = True
         if self._voice and (self._voice.is_playing() or self._voice.is_paused()):
             self._voice.stop()
@@ -257,17 +332,24 @@ class DiscordBotService:
         return self.status()
 
     async def _stop(self) -> dict[str, Any]:
+        """Stop audio, clear queue, and prevent auto-advance.
+        RU: Останавливает аудио, очищает очередь и запрещает авто-продвижение.
+        """
         self._stop_requested = True
         self.queue.clear(clear_now_playing=True)
         if self._voice and (self._voice.is_playing() or self._voice.is_paused()):
             self._voice.stop()
             # `_after_track` clears `_stop_requested` so it does not auto-advance.
+            # RU: `_after_track` сбросит `_stop_requested`, чтобы не было авто-продвижения.
         else:
             self._stop_requested = False
         self.queue.clear_now_playing()
         return self.status()
 
     async def _pump_queue(self) -> None:
+        """If connected and idle, pop the next queue item and play via FFmpeg.
+        RU: Если подключены и простаиваем — берём следующий элемент и играем через FFmpeg.
+        """
         async with self._ensure_play_lock():
             if self._stop_requested:
                 return
@@ -297,6 +379,9 @@ class DiscordBotService:
                 return
 
             def after_play(error: Exception | None) -> None:
+                """discord.py after-callback: schedule post-track advance on the bot loop.
+                RU: after-колбэк discord.py: планирует продвижение очереди на loop бота.
+                """
                 if error:
                     logger.error("Playback error: %s", error)
                 if self._loop:
@@ -307,16 +392,23 @@ class DiscordBotService:
             logger.info("Playing %s", item.get("title") or path)
 
     async def _after_track(self) -> None:
+        """After a track ends or is skipped, optionally pump the next item.
+        RU: После конца или skip трека при необходимости качает следующий элемент.
+        """
         self.queue.clear_now_playing()
         if self._stop_requested:
             self._stop_requested = False
             return
         # Whether skip or natural end — advance.
+        # RU: И при skip, и при естественном конце — продвигаем очередь.
         self._skip_requested = False
         await self._pump_queue()
 
 
 def _optional_int(value: str | None) -> int | None:
+    """Parse an optional integer env value; blank becomes None.
+    RU: Парсит необязательное целое из env; пустое значение → None.
+    """
     if value is None or str(value).strip() == "":
         return None
     return int(value)
