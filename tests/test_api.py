@@ -48,6 +48,7 @@ def test_tracks_crud_and_media(flask_client):
     media = flask_client.get(track["url"])
     assert media.status_code == 200
     assert len(media.data) > 0
+    media.close()
 
     renamed = flask_client.patch(
         f"/api/tracks/{track_id}",
@@ -57,10 +58,54 @@ def test_tracks_crud_and_media(flask_client):
     assert renamed.get_json()["track"]["nickname"] == "Beta"
     assert renamed.get_json()["track"]["id"] == track_id
     assert renamed.get_json()["track"]["filename"] == track["filename"]
+    assert renamed.get_json()["track"]["tags"] == ["one", "two"]
+
+    tagged = flask_client.patch(
+        f"/api/tracks/{track_id}",
+        json={"tags": ["sfx", "meme"]},
+    )
+    assert tagged.status_code == 200
+    assert tagged.get_json()["track"]["tags"] == ["sfx", "meme"]
+    assert tagged.get_json()["track"]["nickname"] == "Beta"
+
+    both = flask_client.patch(
+        f"/api/tracks/{track_id}",
+        json={"nickname": "Gamma", "tags": "intro, outro"},
+    )
+    assert both.status_code == 200
+    assert both.get_json()["track"]["nickname"] == "Gamma"
+    assert both.get_json()["track"]["tags"] == ["intro", "outro"]
+
+    cleared = flask_client.patch(
+        f"/api/tracks/{track_id}",
+        json={"tags": []},
+    )
+    assert cleared.status_code == 200
+    assert cleared.get_json()["track"]["tags"] == []
+
+    missing_fields = flask_client.patch(f"/api/tracks/{track_id}", json={})
+    assert missing_fields.status_code == 400
 
     deleted = flask_client.delete(f"/api/tracks/{track_id}")
     assert deleted.status_code == 200
     assert flask_client.get("/api/tracks").get_json()["tracks"] == []
+
+
+def test_upload_and_update_tags(flask_client):
+    created = _upload(flask_client, nickname="Tagged", tags=" a , b,,c ")
+    assert created.status_code == 201
+    track = created.get_json()["track"]
+    assert track["tags"] == ["a", "b", "c"]
+
+    updated = flask_client.patch(
+        f"/api/tracks/{track['id']}",
+        json={"tags": ["x", " y ", "", "z"]},
+    )
+    assert updated.status_code == 200
+    assert updated.get_json()["track"]["tags"] == ["x", "y", "z"]
+
+    listed = flask_client.get("/api/tracks").get_json()["tracks"]
+    assert listed[0]["tags"] == ["x", "y", "z"]
 
 
 def test_queue_endpoints(flask_client):

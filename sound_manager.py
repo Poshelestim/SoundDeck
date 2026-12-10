@@ -113,7 +113,7 @@ class SoundManager:
         filename = f"{track_id}{suffix}"
         dest = self.upload_dir / filename
         display_name = (nickname or Path(original_name).stem).strip() or Path(original_name).stem
-        tag_list = tags or []
+        tag_list = [str(t).strip() for t in (tags or []) if str(t).strip()]
 
         try:
             file_storage.save(dest)
@@ -165,11 +165,12 @@ class SoundManager:
         assert track is not None
         return track
 
-    def update_tags(self, track_id: str, tags: list[str]) -> dict[str, Any]:
+    def update_tags(self, track_id: str, tags: list[str] | None) -> dict[str, Any]:
+        tag_list = [str(t).strip() for t in (tags or []) if str(t).strip()]
         with self._connect() as conn:
             cur = conn.execute(
                 "UPDATE tracks SET tags = ? WHERE id = ?",
-                (json.dumps(tags, ensure_ascii=False), track_id),
+                (json.dumps(tag_list, ensure_ascii=False), track_id),
             )
             conn.commit()
             if cur.rowcount == 0:
@@ -189,5 +190,12 @@ class SoundManager:
 
         path = Path(track["path"])
         if path.exists():
-            path.unlink(missing_ok=True)
+            # Windows can briefly keep a lock after media/serve; retry once.
+            try:
+                path.unlink(missing_ok=True)
+            except PermissionError:
+                import time
+
+                time.sleep(0.1)
+                path.unlink(missing_ok=True)
         return track

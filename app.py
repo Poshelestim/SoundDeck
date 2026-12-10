@@ -66,6 +66,17 @@ def _error(message: str, status: int = 400):
     return jsonify({"ok": False, "error": message}), status
 
 
+def _parse_tags(raw) -> list[str]:
+    """Accept comma-separated string or JSON list of tag strings."""
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        return [str(t).strip() for t in raw if str(t).strip()]
+    if isinstance(raw, str):
+        return [t.strip() for t in raw.split(",") if t.strip()]
+    raise SoundManagerError("tags must be a list or comma-separated string", 400)
+
+
 def _register_routes(flask_app: Flask) -> None:
     @flask_app.errorhandler(SoundManagerError)
     def handle_sound_error(exc: SoundManagerError):
@@ -83,18 +94,20 @@ def _register_routes(flask_app: Flask) -> None:
     def api_add_track():
         file = request.files.get("file")
         nickname = request.form.get("nickname")
-        tags_raw = request.form.get("tags", "").strip()
-        tags = [t.strip() for t in tags_raw.split(",") if t.strip()] if tags_raw else []
+        tags = _parse_tags(request.form.get("tags", ""))
         track = sounds.add_track(file, nickname=nickname, tags=tags)
         return jsonify({"ok": True, "track": track}), 201
 
     @flask_app.patch("/api/tracks/<track_id>")
-    def api_rename_track(track_id: str):
+    def api_update_track(track_id: str):
         data = request.get_json(silent=True) or {}
-        nickname = data.get("nickname")
-        if nickname is None:
-            return _error("nickname is required")
-        track = sounds.rename_track(track_id, nickname)
+        if "nickname" not in data and "tags" not in data:
+            return _error("nickname or tags is required")
+        track = None
+        if "nickname" in data:
+            track = sounds.rename_track(track_id, data.get("nickname"))
+        if "tags" in data:
+            track = sounds.update_tags(track_id, _parse_tags(data.get("tags")))
         return jsonify({"ok": True, "track": track})
 
     @flask_app.delete("/api/tracks/<track_id>")

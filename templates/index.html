@@ -158,6 +158,26 @@
     .item:last-child { border-bottom: none; }
     .item .meta { color: var(--muted); font-size: 0.82rem; margin-top: 3px; }
     .item .name { font-weight: 600; }
+    .item .tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .item .tag-chip {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(61, 184, 160, 0.35);
+      background: rgba(61, 184, 160, 0.12);
+      color: #9fd9cd;
+      font-size: 0.75rem;
+    }
+    .item .tags-empty {
+      margin-top: 6px;
+      color: var(--muted);
+      font-size: 0.78rem;
+    }
     .actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: end; align-content: start; }
 
     .now {
@@ -217,6 +237,10 @@
           <div class="field">
             <label for="nickname">Никнейм (необязательно)</label>
             <input id="nickname" name="nickname" type="text" placeholder="Отображаемое имя">
+          </div>
+          <div class="field">
+            <label for="tags">Теги (через запятую, необязательно)</label>
+            <input id="tags" name="tags" type="text" placeholder="sfx, meme, intro">
           </div>
           <div class="row">
             <button class="primary" type="submit">Добавить</button>
@@ -313,17 +337,23 @@
         return;
       }
       for (const t of tracks) {
+        const tags = Array.isArray(t.tags) ? t.tags : [];
+        const tagsHtml = tags.length
+          ? `<div class="tags">${tags.map(tag => `<span class="tag-chip">${escapeHtml(tag)}</span>`).join("")}</div>`
+          : `<div class="tags-empty">Без тегов</div>`;
         const li = document.createElement("li");
         li.className = "item";
         li.innerHTML = `
           <div>
             <div class="name">${escapeHtml(t.nickname || t.title)}</div>
             <div class="meta">#${t.index} · ${escapeHtml(t.originalName)} · id ${escapeHtml(t.id.slice(0, 8))}…</div>
+            ${tagsHtml}
           </div>
           <div class="actions">
             <button type="button" data-act="preview">▶</button>
             <button type="button" data-act="queue" class="primary">В очередь</button>
             <button type="button" data-act="rename">Rename</button>
+            <button type="button" data-act="tags">Tags</button>
             <button type="button" data-act="delete" class="danger">Delete</button>
           </div>`;
         li.querySelector('[data-act="preview"]').onclick = () => {
@@ -346,6 +376,18 @@
             await refreshTracks();
             await refreshQueue();
             toast("Никнейм обновлён");
+          } catch (e) { toast(e.message, true); }
+        };
+        li.querySelector('[data-act="tags"]').onclick = async () => {
+          const current = (Array.isArray(t.tags) ? t.tags : []).join(", ");
+          const next = prompt("Теги через запятую", current);
+          if (next == null) return;
+          const tags = next.split(",").map(s => s.trim()).filter(Boolean);
+          try {
+            await api(`/api/tracks/${t.id}`, { method: "PATCH", body: JSON.stringify({ tags }) });
+            await refreshTracks();
+            await refreshQueue();
+            toast("Теги обновлены");
           } catch (e) { toast(e.message, true); }
         };
         li.querySelector('[data-act="delete"]').onclick = async () => {
