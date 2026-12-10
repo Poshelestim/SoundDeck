@@ -1,4 +1,4 @@
-"""SoundDeck Flask baseline — local UI + library list/upload."""
+"""SoundDeck Flask app — SQLite library CRUD APIs."""
 
 from __future__ import annotations
 
@@ -10,11 +10,12 @@ from sound_manager import SoundManager, SoundManagerError
 
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "uploads"
+DB_PATH = BASE_DIR / "sounddeck.db"
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
 
-sounds = SoundManager(upload_dir=UPLOAD_DIR)
+sounds = SoundManager(upload_dir=UPLOAD_DIR, db_path=DB_PATH)
 
 
 def _error(message: str, status: int = 400):
@@ -40,8 +41,26 @@ def api_list_tracks():
 def api_add_track():
     file = request.files.get("file")
     nickname = request.form.get("nickname")
-    track = sounds.add_track(file, nickname=nickname)
+    tags_raw = request.form.get("tags", "").strip()
+    tags = [t.strip() for t in tags_raw.split(",") if t.strip()] if tags_raw else []
+    track = sounds.add_track(file, nickname=nickname, tags=tags)
     return jsonify({"ok": True, "track": track}), 201
+
+
+@app.patch("/api/tracks/<track_id>")
+def api_rename_track(track_id: str):
+    data = request.get_json(silent=True) or {}
+    nickname = data.get("nickname")
+    if nickname is None:
+        return _error("nickname is required")
+    track = sounds.rename_track(track_id, nickname)
+    return jsonify({"ok": True, "track": track})
+
+
+@app.delete("/api/tracks/<track_id>")
+def api_delete_track(track_id: str):
+    track = sounds.delete_track(track_id)
+    return jsonify({"ok": True, "track": track})
 
 
 @app.get("/media/<path:filename>")

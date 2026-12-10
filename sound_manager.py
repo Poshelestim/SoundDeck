@@ -1,7 +1,9 @@
-"""Sound library skeleton: filesystem uploads + list/add (SQLite CRUD comes next)."""
+"""Sound library: SQLite metadata + audio files under uploads/."""
 
 from __future__ import annotations
 
+import json
+import sqlite3
 import uuid
 from pathlib import Path
 from typing import Any
@@ -11,6 +13,8 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 
 class SoundManagerError(Exception):
+    """Domain error with an HTTP-friendly message."""
+
     def __init__(self, message: str, status_code: int = 400) -> None:
         super().__init__(message)
         self.message = message
@@ -18,33 +22,72 @@ class SoundManagerError(Exception):
 
 
 class SoundManager:
-    def __init__(self, upload_dir: str | Path = "uploads") -> None:
+    def __init__(
+        self,
+        upload_dir: str | Path = "uploads",
+        db_path: str | Path = "sounddeck.db",
+    ) -> None:
         self.upload_dir = Path(upload_dir)
+        self.db_path = Path(db_path)
         self.upload_dir.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS tracks (
+                    id TEXT PRIMARY KEY,
+                    idx INTEGER NOT NULL UNIQUE,
+                    filename TEXT NOT NULL UNIQUE,
+                    original_name TEXT NOT NULL,
+                    nickname TEXT NOT NULL,
+                    tags TEXT NOT NULL DEFAULT '[]',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            conn.commit()
+
+    def _next_index(self, conn: sqlite3.Connection) -> int:
+        row = conn.execute("SELECT COALESCE(MAX(idx), 0) + 1 AS next_idx FROM tracks").fetchone()
+        return int(row["next_idx"])
+
+    def _row_to_track(self, row: sqlite3.Row) -> dict[str, Any]:
+        tags = json.loads(row["tags"] or "[]")
+        return {
+            "id": row["id"],
+            "index": row["idx"],
+            "originalName": row["original_name"],
+            "nickname": row["nickname"],
+            "tags": tags,
+            "filename": row["filename"],
+            "title": row["nickname"],
+            "url": f"/media/{row['filename']}",
+            "path": str(self.upload_dir / row["filename"]),
+        }
 
     def list_tracks(self) -> list[dict[str, Any]]:
-        tracks: list[dict[str, Any]] = []
-        for path in sorted(self.upload_dir.iterdir()):
-            if not path.is_file() or path.suffix.lower() not in ALLOWED_EXTENSIONS:
-                continue
-            tracks.append(
-                {
-                    "id": path.name,
-                    "title": path.stem,
-                    "filename": path.name,
-                    "url": f"/media/{path.name}",
-                    "path": str(path),
-                }
-            )
-        return tracks
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM tracks ORDER BY idx ASC").fetchall()
+        return [self._row_to_track(row) for row in rows]
 
     def get_track(self, track_id: str) -> dict[str, Any] | None:
-        for track in self.list_tracks():
-            if track["id"] == track_id:
-                return track
-        return None
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+        return self._row_to_track(row) if row else None
 
-    def add_track(self, file_storage, nickname: str | None = None) -> dict[str, Any]:
+    def add_track(
+        self,
+        file_storage,
+        nickname: str | None = None,
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
         if file_storage is None or not getattr(file_storage, "filename", None):
             raise SoundManagerError("No file provided", 400)
 
@@ -56,15 +99,95 @@ class SoundManager:
                 400,
             )
 
-        track_id = f"{uuid.uuid4().hex}{suffix}"
-        dest = self.upload_dir / track_id
-        file_storage.save(dest)
-        title = (nickname or Path(original_name).stem).strip() or Path(original_name).stem
-        return {
-            "id": track_id,
-            "title": title,
-            "filename": track_id,
-            "url": f"/media/{track_id}",
-            "path": str(dest),
-            "originalName": original_name,
-        }
+        # Bound size when stream supports seeking.
+        try:
+            file_storage.stream.seek(0, 2)
+            size = file_storage.stream.tell()
+            file_storage.stream.seek(0)
+            if size > MAX_UPLOAD_BYTES:
+                raise SoundManagerError("File too large (max 50 MB)", 400)
+        except (OSError, AttributeError):
+            pass
+
+        track_id = uuid.uuid4().hex
+        filename = f"{track_id}{suffix}"
+        dest = self.upload_dir / filename
+        display_name = (nickname or Path(original_name).stem).strip() or Path(original_name).stem
+        tag_list = tags or []
+
+        try:
+            file_storage.save(dest)
+        except Exception as exc:  # noqa: BLE001
+            raise SoundManagerError(f"Failed to save file: {exc}", 500) from exc
+
+        try:
+            with self._connect() as conn:
+                idx = self._next_index(conn)
+                conn.execute(
+                    """
+                    INSERT INTO tracks (id, idx, filename, original_name, nickname, tags)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        track_id,
+                        idx,
+                        filename,
+                        original_name,
+                        display_name,
+                        json.dumps(tag_list, ensure_ascii=False),
+                    ),
+                )
+                conn.commit()
+        except Exception:
+            if dest.exists():
+                dest.unlink(missing_ok=True)
+            raise
+
+        track = self.get_track(track_id)
+        assert track is not None
+        return track
+
+    def rename_track(self, track_id: str, nickname: str) -> dict[str, Any]:
+        nickname = (nickname or "").strip()
+        if not nickname:
+            raise SoundManagerError("Nickname is required", 400)
+
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE tracks SET nickname = ? WHERE id = ?",
+                (nickname, track_id),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                raise SoundManagerError("Track not found", 404)
+
+        track = self.get_track(track_id)
+        assert track is not None
+        return track
+
+    def update_tags(self, track_id: str, tags: list[str]) -> dict[str, Any]:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE tracks SET tags = ? WHERE id = ?",
+                (json.dumps(tags, ensure_ascii=False), track_id),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                raise SoundManagerError("Track not found", 404)
+        track = self.get_track(track_id)
+        assert track is not None
+        return track
+
+    def delete_track(self, track_id: str) -> dict[str, Any]:
+        track = self.get_track(track_id)
+        if track is None:
+            raise SoundManagerError("Track not found", 404)
+
+        with self._connect() as conn:
+            conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
+            conn.commit()
+
+        path = Path(track["path"])
+        if path.exists():
+            path.unlink(missing_ok=True)
+        return track
