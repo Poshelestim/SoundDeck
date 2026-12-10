@@ -211,6 +211,31 @@
     .toast.show { opacity: 1; transform: translateY(0); }
     .toast.error { border-color: rgba(224, 90, 90, 0.55); }
 
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(6, 8, 14, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      z-index: 40;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: min(440px, 100%);
+      background: #151a26;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      box-shadow: var(--shadow);
+      padding: 16px;
+    }
+    .modal h3 {
+      margin: 0 0 10px;
+      font-size: 1rem;
+    }
+    .modal .row { margin-top: 12px; justify-content: end; }
+
     audio { width: 100%; margin-top: 8px; }
     .field { display: grid; gap: 6px; margin-bottom: 8px; }
     label { font-size: 0.82rem; color: var(--muted); }
@@ -292,6 +317,20 @@
 
   <div id="toast" class="toast"></div>
 
+  <div id="text-modal" class="modal-backdrop" aria-hidden="true">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="text-modal-title">
+      <h3 id="text-modal-title">Edit</h3>
+      <div class="field">
+        <label id="text-modal-label" for="text-modal-input">Value</label>
+        <input id="text-modal-input" type="text" autocomplete="off">
+      </div>
+      <div class="row">
+        <button id="text-modal-cancel" class="ghost" type="button">Отмена</button>
+        <button id="text-modal-ok" class="primary" type="button">Сохранить</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     const toastEl = document.getElementById("toast");
     const trackList = document.getElementById("track-list");
@@ -303,9 +342,16 @@
     const discordDetail = document.getElementById("discord-detail");
     const preview = document.getElementById("preview");
     const previewTitle = document.getElementById("preview-title");
+    const textModal = document.getElementById("text-modal");
+    const textModalTitle = document.getElementById("text-modal-title");
+    const textModalLabel = document.getElementById("text-modal-label");
+    const textModalInput = document.getElementById("text-modal-input");
+    const textModalCancel = document.getElementById("text-modal-cancel");
+    const textModalOk = document.getElementById("text-modal-ok");
 
     let guildsCache = [];
     let tracksCache = [];
+    let textModalResolver = null;
 
     function toast(message, isError = false) {
       toastEl.textContent = message;
@@ -315,11 +361,54 @@
       toast._t = setTimeout(() => toastEl.classList.remove("show"), 2800);
     }
 
-    async function api(path, options = {}) {
-      const res = await fetch(path, {
-        headers: { "Accept": "application/json", ...(options.body && !(options.body instanceof FormData) ? { "Content-Type": "application/json" } : {}) },
-        ...options,
+    function closeTextModal(value) {
+      textModal.classList.remove("open");
+      textModal.setAttribute("aria-hidden", "true");
+      const resolve = textModalResolver;
+      textModalResolver = null;
+      if (resolve) resolve(value);
+    }
+
+    /** In-page prompt replacement — window.prompt is often blocked in embedded browsers. */
+    function askText({ title, label, value = "" }) {
+      return new Promise((resolve) => {
+        if (textModalResolver) closeTextModal(null);
+        textModalResolver = resolve;
+        textModalTitle.textContent = title;
+        textModalLabel.textContent = label;
+        textModalInput.value = value;
+        textModal.classList.add("open");
+        textModal.setAttribute("aria-hidden", "false");
+        setTimeout(() => {
+          textModalInput.focus();
+          textModalInput.select();
+        }, 0);
       });
+    }
+
+    textModalCancel.addEventListener("click", () => closeTextModal(null));
+    textModalOk.addEventListener("click", () => closeTextModal(textModalInput.value));
+    textModal.addEventListener("click", (e) => {
+      if (e.target === textModal) closeTextModal(null);
+    });
+    textModalInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        closeTextModal(textModalInput.value);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeTextModal(null);
+      }
+    });
+
+    async function api(path, options = {}) {
+      const { headers: optionHeaders, ...rest } = options;
+      const headers = {
+        "Accept": "application/json",
+        ...(rest.body && !(rest.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
+        ...(optionHeaders || {}),
+      };
+      const res = await fetch(path, { ...rest, headers });
       let data = null;
       try { data = await res.json(); } catch (_) { data = null; }
       if (!res.ok || (data && data.ok === false)) {
@@ -369,7 +458,11 @@
           } catch (e) { toast(e.message, true); }
         };
         li.querySelector('[data-act="rename"]').onclick = async () => {
-          const next = prompt("Новый никнейм", t.nickname || t.title);
+          const next = await askText({
+            title: "Rename",
+            label: "Никнейм",
+            value: t.nickname || t.title || "",
+          });
           if (next == null) return;
           try {
             await api(`/api/tracks/${t.id}`, { method: "PATCH", body: JSON.stringify({ nickname: next }) });
@@ -380,11 +473,15 @@
         };
         li.querySelector('[data-act="tags"]').onclick = async () => {
           const current = (Array.isArray(t.tags) ? t.tags : []).join(", ");
-          const next = prompt("Теги через запятую", current);
+          const next = await askText({
+            title: "Tags",
+            label: "Теги через запятую",
+            value: current,
+          });
           if (next == null) return;
-          const tags = next.split(",").map(s => s.trim()).filter(Boolean);
+          const nextTags = next.split(",").map(s => s.trim()).filter(Boolean);
           try {
-            await api(`/api/tracks/${t.id}`, { method: "PATCH", body: JSON.stringify({ tags }) });
+            await api(`/api/tracks/${t.id}`, { method: "PATCH", body: JSON.stringify({ tags: nextTags }) });
             await refreshTracks();
             await refreshQueue();
             toast("Теги обновлены");

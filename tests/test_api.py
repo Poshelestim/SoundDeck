@@ -26,6 +26,12 @@ def test_index_ok(flask_client):
     res = flask_client.get("/")
     assert res.status_code == 200
     assert b"SoundDeck" in res.data
+    # Rename/Tags must use in-page askText modal — window.prompt is often blocked.
+    html = res.data.decode("utf-8")
+    assert "function askText" in html
+    assert 'id="text-modal"' in html
+    assert 'prompt("Новый никнейм"' not in html
+    assert 'prompt("Теги через запятую"' not in html
 
 
 def test_tracks_crud_and_media(flask_client):
