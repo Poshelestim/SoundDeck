@@ -107,6 +107,34 @@ def test_delete_removes_db_and_file(sound_manager, sample_track):
     assert not path.exists()
 
 
+def test_delete_unlink_permission_error_keeps_db_row(sound_manager, sample_track, monkeypatch):
+    """If unlink raises PermissionError, the DB row must stay (no commit-without-file).
+    RU: Если unlink даёт PermissionError, строка БД должна остаться (без commit без файла).
+    """
+    path = Path(sample_track["path"])
+    assert path.exists()
+    track_id = sample_track["id"]
+
+    def _locked_unlink(self, *args, **kwargs):
+        """Simulate a Windows/FFmpeg file lock on every unlink attempt.
+        RU: Симулирует блокировку файла Windows/FFmpeg на каждой попытке unlink.
+        """
+        raise PermissionError("file in use")
+
+    monkeypatch.setattr(Path, "unlink", _locked_unlink)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+
+    with pytest.raises(PermissionError):
+        sound_manager.delete_track(track_id)
+
+    # DB row and on-disk file remain consistent for a later retry.
+    # RU: Строка БД и файл на диске остаются согласованными для повторной попытки.
+    kept = sound_manager.get_track(track_id)
+    assert kept is not None
+    assert kept["id"] == track_id
+    assert path.exists()
+
+
 def test_delete_missing(sound_manager):
     """Deleting a missing track raises 404.
     RU: Удаление отсутствующего трека даёт 404.

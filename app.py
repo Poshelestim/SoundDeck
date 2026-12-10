@@ -141,19 +141,28 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.delete("/api/tracks/<track_id>")
     def api_delete_track(track_id: str):
-        """Delete a track from library/queue; skip if it was playing.
-        RU: Удаляет трек из библиотеки/очереди; делает skip, если он играл.
+        """Delete a track from library/queue; skip only if it was current (playing/paused).
+        RU: Удаляет трек из библиотеки/очереди; skip только если он был текущим (играет/пауза).
         """
+        # Capture before remove_track clears nowPlaying for this id.
+        # RU: Запоминаем до того, как remove_track сбросит nowPlaying для этого id.
+        now = queue.snapshot().get("nowPlaying")
+        was_current = bool(now and now.get("trackId") == track_id)
+
         track = sounds.delete_track(track_id)
         queue.remove_track(track_id)
-        # If deleted track was playing, skip to next.
-        # RU: Если удалённый трек играл — переходим к следующему.
-        status = bot.status()
-        if status.get("playing") and status.get("connected"):
-            try:
-                bot.skip()
-            except Exception:  # noqa: BLE001
-                logger.exception("Skip after delete failed")
+
+        # Interrupt Discord only when the deleted track was current and active.
+        # RU: Прерываем Discord только если удалённый трек был текущим и активным.
+        if was_current:
+            status = bot.status()
+            if status.get("connected") and (
+                status.get("playing") or status.get("paused")
+            ):
+                try:
+                    bot.skip()
+                except Exception:  # noqa: BLE001
+                    logger.exception("Skip after delete failed")
         return jsonify({"ok": True, "track": track})
 
     @flask_app.get("/media/<path:filename>")

@@ -5,6 +5,10 @@ RU: Тесты Flask API через test client (без Discord-токена).
 from __future__ import annotations
 
 import io
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
 
 from tests.helpers import make_wav_bytes
 
@@ -165,6 +169,141 @@ def test_delete_track_removes_from_queue(flask_client):
     flask_client.post("/api/queue", json={"trackId": track["id"]})
     flask_client.delete(f"/api/tracks/{track['id']}")
     assert flask_client.get("/api/queue").get_json()["queue"] == []
+
+
+def test_delete_non_current_track_does_not_skip(flask_client, monkeypatch):
+    """Deleting a non-current track must not abort unrelated Discord playback.
+    RU: Удаление не-текущего трека не должно прерывать чужое воспроизведение Discord.
+    """
+    import app as app_module
+
+    current = _upload(flask_client, nickname="Current").get_json()["track"]
+    other = _upload(flask_client, nickname="Other").get_json()["track"]
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": current["id"],
+            "title": current["nickname"],
+            "filename": current["filename"],
+            "path": current["path"],
+        }
+    )
+    skip = MagicMock(return_value={"ok": True})
+    monkeypatch.setattr(app_module.bot, "skip", skip)
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={
+                "connected": True,
+                "playing": True,
+                "paused": False,
+            }
+        ),
+    )
+
+    res = flask_client.delete(f"/api/tracks/{other['id']}")
+    assert res.status_code == 200
+    assert skip.call_count == 0
+    assert app_module.queue.snapshot()["nowPlaying"]["trackId"] == current["id"]
+
+
+def test_delete_current_playing_track_skips(flask_client, monkeypatch):
+    """Deleting the currently playing track should call bot.skip().
+    RU: Удаление текущего играющего трека должно вызывать bot.skip().
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="Playing").get_json()["track"]
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": track["id"],
+            "title": track["nickname"],
+            "filename": track["filename"],
+            "path": track["path"],
+        }
+    )
+    skip = MagicMock(return_value={"ok": True})
+    monkeypatch.setattr(app_module.bot, "skip", skip)
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={
+                "connected": True,
+                "playing": True,
+                "paused": False,
+            }
+        ),
+    )
+
+    res = flask_client.delete(f"/api/tracks/{track['id']}")
+    assert res.status_code == 200
+    assert skip.call_count == 1
+    assert app_module.queue.snapshot()["nowPlaying"] is None
+
+
+def test_delete_current_paused_track_skips(flask_client, monkeypatch):
+    """Deleting the current paused track should also call bot.skip()/stop path.
+    RU: Удаление текущего трека на паузе тоже должно вызвать bot.skip().
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="Paused").get_json()["track"]
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": track["id"],
+            "title": track["nickname"],
+            "filename": track["filename"],
+            "path": track["path"],
+        }
+    )
+    skip = MagicMock(return_value={"ok": True})
+    monkeypatch.setattr(app_module.bot, "skip", skip)
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={
+                "connected": True,
+                "playing": False,
+                "paused": True,
+            }
+        ),
+    )
+
+    res = flask_client.delete(f"/api/tracks/{track['id']}")
+    assert res.status_code == 200
+    assert skip.call_count == 1
+    assert app_module.queue.snapshot()["nowPlaying"] is None
+
+
+def test_delete_unlink_failure_keeps_track_in_library(flask_client, monkeypatch):
+    """API delete must not drop the library row when unlink fails with PermissionError.
+    RU: API delete не должен убирать строку библиотеки, если unlink падает с PermissionError.
+    """
+    track = _upload(flask_client, nickname="Locked").get_json()["track"]
+    track_id = track["id"]
+
+    def _locked_unlink(self, *args, **kwargs):
+        """Simulate a locked audio file during API delete.
+        RU: Симулирует заблокированный аудиофайл во время API delete.
+        """
+        raise PermissionError("file in use")
+
+    monkeypatch.setattr(Path, "unlink", _locked_unlink)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+
+    # Flask TESTING re-raises; assert failure leaves library consistent.
+    # RU: Flask TESTING пробрасывает исключение; проверяем согласованность библиотеки.
+    with pytest.raises(PermissionError):
+        flask_client.delete(f"/api/tracks/{track_id}")
+
+    listed = flask_client.get("/api/tracks").get_json()["tracks"]
+    assert any(t["id"] == track_id for t in listed)
+    assert Path(track["path"]).exists()
 
 
 def test_discord_status_without_token(flask_client):

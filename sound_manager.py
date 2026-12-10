@@ -222,16 +222,15 @@ class SoundManager:
         return track
 
     def delete_track(self, track_id: str) -> dict[str, Any]:
-        """Delete DB row and unlink the audio file (with a Windows lock retry).
-        RU: Удаляет строку БД и файл аудио (с повтором при блокировке Windows).
+        """Unlink the audio file first, then delete the DB row (Windows lock retry).
+        RU: Сначала удаляет аудиофайл, затем строку БД (повтор при блокировке Windows).
+
+        Unlink-before-commit keeps the DB row if the file is still locked (e.g. FFmpeg).
+        RU: Unlink до commit сохраняет строку БД, если файл ещё заблокирован (напр. FFmpeg).
         """
         track = self.get_track(track_id)
         if track is None:
             raise SoundManagerError("Track not found", 404)
-
-        with self._connect() as conn:
-            conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
-            conn.commit()
 
         path = Path(track["path"])
         if path.exists():
@@ -244,4 +243,8 @@ class SoundManager:
 
                 time.sleep(0.1)
                 path.unlink(missing_ok=True)
+
+        with self._connect() as conn:
+            conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
+            conn.commit()
         return track
