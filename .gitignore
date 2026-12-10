@@ -144,6 +144,12 @@ ENV/
 env.bak/
 venv.bak/
 
+# SoundDeck local data
+uploads/*
+!uploads/.gitkeep
+sounddeck.db
+sounddeck.db-*
+
 # Spyder project settings
 .spyderproject
 .spyproject

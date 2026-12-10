@@ -1,2 +1,1 @@
-result = 2 + 2
-print(result)
+"""Discord bot placeholder — wired in later phases."""
