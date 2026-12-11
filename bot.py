@@ -62,6 +62,9 @@ class DiscordBotService:
         # Remember a queue wake missed while Stop kept _pump_queue gated.
         # RU: Запоминает пробуждение очереди, пропущенное пока Stop блокировал _pump_queue.
         self._wake_after_stop = False
+        # Coalesce scheduled pumps so empty-queue notify cannot spawn a Task storm.
+        # RU: Схлопывает запланированные pump, чтобы notify пустой очереди не плодил Task-шторм.
+        self._pump_scheduled = False
         self._playback_done: asyncio.Event | None = None
         self._error: str | None = None
 
@@ -212,9 +215,17 @@ class DiscordBotService:
         (notify during pop_next/clear_now_playing → re-entrant schedule).
         RU: Вызов run_coroutine_threadsafe из потока loop глушит heartbeat
         (notify из pop_next/clear_now_playing → реентерабельный schedule).
+
+        Coalesce: at most one pending pump task (empty-queue notify used to spawn
+        unbounded create_task loops and balloon RAM).
+        RU: Схлопывание: не больше одного pending pump (notify пустой очереди раньше
+        плодил бесконечные create_task и раздувал RAM).
         """
         if not self._loop:
             return
+        if self._pump_scheduled:
+            return
+        self._pump_scheduled = True
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:
@@ -539,6 +550,7 @@ class DiscordBotService:
         """If connected and idle, pop the next queue item and play via FFmpeg.
         RU: Если подключены и простаиваем — берём следующий элемент и играем через FFmpeg.
         """
+        self._pump_scheduled = False
         async with self._ensure_play_lock():
             if self._stop_requested:
                 # Enqueue during Stop: remember to pump once stop clears.
@@ -557,7 +569,8 @@ class DiscordBotService:
 
             item = self.queue.pop_next()
             if item is None:
-                self.queue.clear_now_playing()
+                # pop_next already cleared nowPlaying (and skipped redundant notify).
+                # RU: pop_next уже сбросил nowPlaying (и пропустил лишний notify).
                 return
 
             # Re-check gates after pop: delete hold may have landed mid-pump on another task.

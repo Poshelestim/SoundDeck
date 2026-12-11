@@ -120,15 +120,23 @@ class QueueService:
     def pop_next(self) -> dict[str, Any] | None:
         """Pop the next item into now-playing, or clear now-playing if empty.
         RU: Достаёт следующий элемент в now-playing или сбрасывает его, если очередь пуста.
+
+        Empty pop notifies only when nowPlaying actually clears (avoids pump storms).
+        RU: Пустой pop уведомляет только если nowPlaying реально сбросился (без шторма pump).
         """
+        changed = False
         with self._lock:
             if not self._items:
-                self._now_playing = None
                 item = None
+                if self._now_playing is not None:
+                    self._now_playing = None
+                    changed = True
             else:
                 item = self._items.pop(0)
                 self._now_playing = dict(item)
-        self._notify()
+                changed = True
+        if changed:
+            self._notify()
         return item
 
     def set_now_playing(self, item: dict[str, Any] | None) -> None:
@@ -140,10 +148,12 @@ class QueueService:
         self._notify()
 
     def clear_now_playing(self) -> None:
-        """Clear only the now-playing marker.
-        RU: Сбрасывает только маркер now-playing.
+        """Clear only the now-playing marker; no-op notify if already clear.
+        RU: Сбрасывает только маркер now-playing; без notify, если уже пусто.
         """
         with self._lock:
+            if self._now_playing is None:
+                return
             self._now_playing = None
         self._notify()
 

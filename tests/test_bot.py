@@ -653,6 +653,24 @@ def test_schedule_pump_uses_threadsafe_off_loop(bot_pair):
     schedule_coro.close()
 
 
+def test_schedule_pump_coalesces_pending_tasks(bot_pair):
+    """Repeated _schedule_pump while one is pending must not spawn more tasks.
+    RU: Повторный _schedule_pump при уже pending не должен плодить задачи.
+    """
+    bot, _queue, _ = bot_pair
+    loop = MagicMock()
+    bot._loop = loop
+    with patch("bot.asyncio.get_running_loop", return_value=loop):
+        with patch("bot.asyncio.run_coroutine_threadsafe") as schedule:
+            bot._schedule_pump()
+            bot._schedule_pump()
+            bot._schedule_pump()
+            schedule.assert_not_called()
+    assert loop.create_task.call_count == 1
+    loop.create_task.call_args.args[0].close()
+    assert bot._pump_scheduled is True
+
+
 def test_release_does_not_stop_already_advanced_next_track(bot_pair, tmp_path):
     """Stale delete of track A must not stop voice when nowPlaying is already B.
     RU: Устаревший delete трека A не должен стопать voice, если nowPlaying уже B.
