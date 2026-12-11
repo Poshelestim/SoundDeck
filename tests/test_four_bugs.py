@@ -1,17 +1,23 @@
-"""Dedicated regression tests for the four SoundDeck bugfixes (commit 13552bf).
-RU: Отдельные регрессионные тесты четырёх багфиксов SoundDeck (коммит 13552bf).
+"""Dedicated regression tests for SoundDeck delete/playback bugfixes.
+RU: Отдельные регрессионные тесты багфиксов delete/playback SoundDeck.
 
 Bugs covered:
 1. PermissionError on unlink → JSON {"ok": false, "error": ...} (not HTML 500)
 2. Invalid DISCORD_GUILD_ID / DISCORD_VOICE_CHANNEL_ID must not crash create_app
 3. Rename updates in-memory queue / nowPlaying titles
 4. Delete current track: release (wait for FFmpeg/after) before unlink
+5. Non-current busy unlink must preserve queue rows (unlink before remove_track)
+6. Idle nowPlaying (connected, not playing/paused) still calls release
+7. Delete hold stays through unlink; nudge clears it
 
 RU: Покрытые баги:
 1. PermissionError при unlink → JSON {"ok": false, "error": ...} (не HTML 500)
 2. Некорректные DISCORD_GUILD_ID / DISCORD_VOICE_CHANNEL_ID не роняют create_app
 3. Rename обновляет title в памяти у queue / nowPlaying
 4. Удаление текущего трека: release (ожидание FFmpeg/after) до unlink
+5. Busy unlink не-текущего сохраняет queue (unlink до remove_track)
+6. Idle nowPlaying (connected, не playing/paused) всё равно вызывает release
+7. Delete-hold держится через unlink; nudge его снимает
 """
 
 from __future__ import annotations
@@ -466,3 +472,143 @@ def test_bug4_nudge_runs_when_unlink_busy_after_release(flask_client, monkeypatc
     assert "nudge" in order
     assert order.index("release") < order.index("nudge")
     assert Path(track["path"]).exists()
+
+
+# --- Bug 5+: queue preserve / idle release / hold-through-unlink -----------------------
+
+
+def test_bug5_busy_non_current_delete_preserves_queue(flask_client, monkeypatch):
+    """Bug 5 regression: non-current busy unlink must not desync queue vs library.
+
+    Why / Зачем: remove_track-before-unlink dropped queue rows on 409 while the DB
+    row remained — UI/library and Discord queue disagreed.
+    Checks / Проверяет: 2 queued copies survive HTTP 409; track still in library.
+    RU: Регрессия бага 5: busy unlink не-текущего не рассинхронизирует queue и library.
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="Queued").get_json()["track"]
+    flask_client.post("/api/queue", json={"trackId": track["id"]})
+    flask_client.post("/api/queue", json={"trackId": track["id"]})
+
+    def _locked_unlink(self, *args, **kwargs):
+        """Force busy-file 409 without releasing a current track.
+        RU: Форсирует busy-file 409 без release текущего трека.
+        """
+        raise PermissionError("file in use")
+
+    monkeypatch.setattr(Path, "unlink", _locked_unlink)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", MagicMock())
+
+    res = flask_client.delete(f"/api/tracks/{track['id']}")
+    assert res.status_code == 409
+    snap = flask_client.get("/api/queue").get_json()
+    assert len(snap["queue"]) == 2
+    assert all(item["trackId"] == track["id"] for item in snap["queue"])
+    assert any(
+        t["id"] == track["id"]
+        for t in flask_client.get("/api/tracks").get_json()["tracks"]
+    )
+
+
+def test_bug6_idle_nowplaying_still_releases_before_unlink(flask_client, monkeypatch):
+    """Bug 6 regression: idle nowPlaying (connected, not playing/paused) still releases.
+
+    Why / Зачем: gating release on playing|paused skipped the FFmpeg wait in the
+    between-tracks window and raced unlink.
+    Checks / Проверяет: call order is ["release", "delete"] with idle Discord status.
+    RU: Регрессия бага 6: idle nowPlaying (connected, не playing/paused) всё равно release.
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="IdleNP").get_json()["track"]
+    app_module.queue.set_now_playing(_now_playing_item(track))
+
+    order: list[str] = []
+    real_delete = app_module.sounds.delete_track
+
+    def _release(tid: str):
+        """Record idle-current release ordering.
+        RU: Фиксирует порядок release для idle current.
+        """
+        order.append("release")
+        app_module.queue.remove_track(tid)
+        return {"connected": True, "playing": False, "paused": False}
+
+    def _delete(tid: str):
+        """Record delete after idle release.
+        RU: Фиксирует delete после idle release.
+        """
+        order.append("delete")
+        return real_delete(tid)
+
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={"connected": True, "playing": False, "paused": False}
+        ),
+    )
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", _release)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", MagicMock())
+    monkeypatch.setattr(app_module.sounds, "delete_track", _delete)
+
+    res = flask_client.delete(f"/api/tracks/{track['id']}")
+    assert res.status_code == 200
+    assert order == ["release", "delete"]
+
+
+def test_bug7_hold_stays_through_unlink_until_nudge(flask_client, monkeypatch):
+    """Bug 7 regression: hold spans unlink; nudge is what clears it.
+
+    Why / Зачем: clearing hold at end of release opened a re-pump window before
+    unlink finished (same file busy / play-under-delete).
+    Checks / Проверяет: hold True inside delete_track; False after nudge in finally.
+    RU: Регрессия бага 7: hold перекрывает unlink; снимает его именно nudge.
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="Hold").get_json()["track"]
+    track_id = track["id"]
+    app_module.queue.set_now_playing(_now_playing_item(track))
+
+    hold_during_unlink: list[bool] = []
+    real_delete = app_module.sounds.delete_track
+
+    def _release(tid: str):
+        """Leave hold set after release, matching bot._release_current_for_delete.
+        RU: Оставляет hold после release, как bot._release_current_for_delete.
+        """
+        app_module.bot._hold_advance = True
+        app_module.queue.remove_track(tid)
+        return {"connected": True, "playing": False, "paused": False}
+
+    def _delete(tid: str):
+        """Observe hold while unlink runs.
+        RU: Наблюдает hold, пока идёт unlink.
+        """
+        hold_during_unlink.append(bool(app_module.bot._hold_advance))
+        return real_delete(tid)
+
+    def _nudge():
+        """Clear hold as nudge_playback does after unlink.
+        RU: Снимает hold, как nudge_playback после unlink.
+        """
+        app_module.bot._hold_advance = False
+
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={"connected": True, "playing": True, "paused": False}
+        ),
+    )
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", _release)
+    monkeypatch.setattr(app_module.sounds, "delete_track", _delete)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", _nudge)
+
+    res = flask_client.delete(f"/api/tracks/{track_id}")
+    assert res.status_code == 200
+    assert hold_during_unlink == [True]
+    assert app_module.bot._hold_advance is False

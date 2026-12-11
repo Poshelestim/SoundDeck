@@ -411,16 +411,27 @@ def test_release_current_for_delete_waits_for_after_before_returning(bot_pair, t
 
     ffmpeg = asyncio.run(_run())
     assert order == ["stop", "after", "release_done"]
-    # Hold stays until Flask unlink + nudge_playback clears it.
-    # RU: Hold держится, пока Flask unlink + nudge_playback его не снимут.
+    # Current-track release keeps hold for the Flask unlink window; only nudge clears it.
+    # RU: Release текущего держит hold на окно Flask unlink; снимает только nudge.
     assert bot._hold_advance is True
-    bot.nudge_playback()
+
+    def _drop_coro(coro, _loop):
+        """Close scheduled pump coroutines in sync unit tests.
+        RU: Закрывает запланированные pump-корутины в sync unit-тестах.
+        """
+        coro.close()
+        return MagicMock()
+
+    with patch("bot.asyncio.run_coroutine_threadsafe", side_effect=_drop_coro):
+        bot.nudge_playback()
     assert bot._hold_advance is False
     ffmpeg.assert_not_called()
     voice.play.assert_not_called()
     snap = queue.snapshot()
     assert snap["nowPlaying"] is None
-    assert snap["queue"] == []  # duplicate same-id copies removed before wait
+    # Same-id duplicates removed before wait so after cannot reopen the file.
+    # RU: Дубликаты того же id убраны до wait, чтобы after не открыл файл снова.
+    assert snap["queue"] == []
 
 
 def test_release_current_for_delete_does_not_double_clear_then_play_same_id(
@@ -663,8 +674,22 @@ def test_release_does_not_stop_already_advanced_next_track(bot_pair, tmp_path):
 
 
 def test_after_track_clears_stop_requested_under_delete_hold(bot_pair):
-    """Stop during delete hold must not leave _stop_requested sticky after after runs.
-    RU: Stop во время delete-hold не должен оставлять _stop_requested залипшим после after.
+    """Regression: Stop during delete hold must not sticky-gate future playback.
+
+    Why: voice.stop() from Stop while _hold_advance is set runs _after_track's hold
+    branch, which used to return without clearing _stop_requested. After release/nudge
+    lifted hold, pumps stayed gated until a manual Join — soft deadlock.
+
+    Checks: after under hold+stop → _stop_requested False; hold still True (nudge's job);
+    _wake_after_stop True so a pending item is remembered.
+    RU: Регрессия: Stop во время delete-hold не должен залипать gate будущего playback.
+
+    Зачем: voice.stop() от Stop при _hold_advance заходит в hold-ветку _after_track, которая
+    раньше выходила без сброса _stop_requested. После снятия hold release/nudge pump’ы
+    оставались закрытыми до ручного Join — soft deadlock.
+
+    Проверяет: after при hold+stop → _stop_requested False; hold ещё True (это работа nudge);
+    _wake_after_stop True, чтобы pending элемент запомнился.
     """
     bot, queue, _ = bot_pair
     bot._hold_advance = True
@@ -745,3 +770,220 @@ def test_release_sets_hold_before_remove_track(bot_pair, tmp_path):
     asyncio.run(_run())
     assert seen_hold  # remove_track notified
     assert all(seen_hold)  # hold was already True on every notify during release
+    assert bot._hold_advance is True  # current release keeps hold for unlink
+
+
+def test_release_idle_current_keeps_hold_until_nudge(bot_pair, tmp_path):
+    """Regression: idle current release still holds advance until nudge.
+
+    Why: even when voice is not playing/paused, nowPlaying can still name the track
+    being deleted (gap between tracks). Release must clear that marker, skip stop,
+    but keep _hold_advance until Flask finishes unlink and calls nudge_playback.
+
+    Checks: no voice.stop; hold True after release; nowPlaying None; nudge → hold False.
+    RU: Регрессия: release idle current всё равно держит advance до nudge.
+
+    Зачем: даже если voice не playing/paused, nowPlaying может ещё указывать на
+    удаляемый трек (разрыв между треками). Release должен сбросить маркер, не звать
+    stop, но держать _hold_advance, пока Flask не закончит unlink и не вызовет nudge_playback.
+
+    Проверяет: voice.stop не вызван; hold True после release; nowPlaying None;
+    nudge → hold False.
+    """
+    bot, queue, _ = bot_pair
+    audio = tmp_path / "idle.wav"
+    audio.write_bytes(b"RIFF")
+    queue.set_now_playing(
+        {
+            "itemId": "np",
+            "trackId": "idle",
+            "title": "Idle",
+            "filename": "idle.wav",
+            "path": str(audio),
+        }
+    )
+
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = False
+    voice.is_paused.return_value = False
+
+    async def _run():
+        """Release idle current and assert hold stays for unlink.
+        RU: Release idle current и проверяет, что hold остаётся для unlink.
+        """
+        bot._loop = asyncio.get_running_loop()
+        bot._voice = voice
+        bot._ready.set()
+        await bot._release_current_for_delete("idle")
+
+    asyncio.run(_run())
+    voice.stop.assert_not_called()
+    assert bot._hold_advance is True
+    assert queue.snapshot()["nowPlaying"] is None
+
+    def _drop_coro(coro, _loop):
+        """Close scheduled pump coroutines in sync unit tests.
+        RU: Закрывает запланированные pump-корутины в sync unit-тестах.
+        """
+        coro.close()
+        return MagicMock()
+
+    with patch("bot.asyncio.run_coroutine_threadsafe", side_effect=_drop_coro):
+        bot.nudge_playback()
+    assert bot._hold_advance is False
+
+
+def test_hold_blocks_pump_until_nudge_plays_pending(bot_pair, tmp_path):
+    """Regression: hold gates _pump_queue; nudge clears hold and allows play.
+
+    Why: during the unlink window after releasing the current track, a queue notify
+    must not start FFmpeg on any path (including a re-enqueued same file). Hold should
+    defer the wake; nudge_playback clears hold and the next pump may play.
+
+    Checks: _pump_queue under hold → no FFmpeg/play, wake remembered; after nudge,
+    pump plays the pending track once.
+    RU: Регрессия: hold блокирует _pump_queue; nudge снимает hold и разрешает play.
+
+    Зачем: в окне unlink после release текущего трека notify очереди не должен
+    запускать FFmpeg ни по какому пути (включая повторный enqueue того же файла).
+    Hold откладывает wake; nudge_playback снимает hold, и следующий pump может играть.
+
+    Проверяет: _pump_queue под hold → нет FFmpeg/play, wake запомнен; после nudge
+    pump один раз играет ожидающий трек.
+    """
+    bot, queue, _ = bot_pair
+    audio = tmp_path / "next.wav"
+    audio.write_bytes(b"RIFF")
+    queue.enqueue(
+        {
+            "id": "next",
+            "nickname": "Next",
+            "filename": "next.wav",
+            "path": str(audio),
+            "url": "/media/next.wav",
+        }
+    )
+
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = False
+    voice.is_paused.return_value = False
+    bot._voice = voice
+    bot.token = "unit-test-placeholder"
+    bot._ready.set()
+    bot._hold_advance = True
+
+    async def _run():
+        """Pump under hold (no-op), then nudge and pump the pending item.
+        RU: Pump под hold (no-op), затем nudge и pump ожидающего элемента.
+        """
+        bot._loop = asyncio.get_running_loop()
+        fake_source = object()
+        with patch("bot.discord.FFmpegPCMAudio", return_value=fake_source) as ffmpeg:
+            await bot._pump_queue()
+            assert bot._hold_advance is True
+            assert bot._wake_after_stop is True
+            voice.play.assert_not_called()
+            ffmpeg.assert_not_called()
+
+            # Avoid scheduling a second concurrent pump on the same loop.
+            # RU: Не планируем второй concurrent pump на том же loop.
+            def _drop_coro(coro, _loop):
+                """Close the scheduled pump; we await _pump_queue inline below.
+                RU: Закрывает запланированный pump; ниже await _pump_queue inline.
+                """
+                coro.close()
+                return MagicMock()
+
+            with patch(
+                "bot.asyncio.run_coroutine_threadsafe", side_effect=_drop_coro
+            ) as schedule:
+                bot.nudge_playback()
+                schedule.assert_called_once()
+            assert bot._hold_advance is False
+            await bot._pump_queue()
+        return ffmpeg, fake_source
+
+    ffmpeg, fake_source = asyncio.run(_run())
+    assert bot._hold_advance is False
+    ffmpeg.assert_called_once_with(str(audio))
+    voice.play.assert_called_once()
+    assert voice.play.call_args.args[0] is fake_source
+    assert queue.snapshot()["nowPlaying"]["trackId"] == "next"
+
+
+def test_stop_under_hold_then_nudge_pumps_pending(bot_pair, tmp_path):
+    """Regression: full Stop→hold→nudge path resumes pending playback.
+
+    Why: clearing sticky _stop_requested alone is not enough — after hold lifts,
+    nudge must be able to pump remaining queue items without requiring Join.
+
+    Checks: after under hold+stop clears stop and remembers wake; nudge clears hold;
+    subsequent pump plays the pending track; stop stays False.
+    RU: Регрессия: полный путь Stop→hold→nudge возобновляет pending playback.
+
+    Зачем: одного сброса sticky _stop_requested мало — после снятия hold nudge должен
+    уметь качать оставшиеся элементы очереди без Join.
+
+    Проверяет: after при hold+stop снимает stop и помнит wake; nudge снимает hold;
+    следующий pump играет pending трек; stop остаётся False.
+    """
+    bot, queue, _ = bot_pair
+    audio = tmp_path / "after-stop.wav"
+    audio.write_bytes(b"RIFF")
+    queue.enqueue(
+        {
+            "id": "after-stop",
+            "nickname": "AfterStop",
+            "filename": "after-stop.wav",
+            "path": str(audio),
+            "url": "/media/after-stop.wav",
+        }
+    )
+
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = False
+    voice.is_paused.return_value = False
+    bot._voice = voice
+    bot.token = "unit-test-placeholder"
+    bot._ready.set()
+    bot._hold_advance = True
+    bot._stop_requested = True
+
+    async def _run():
+        """after under hold clears stop; nudge then pumps the pending track.
+        RU: after под hold снимает stop; nudge затем качает ожидающий трек.
+        """
+        bot._loop = asyncio.get_running_loop()
+        fake_source = object()
+        with patch("bot.discord.FFmpegPCMAudio", return_value=fake_source) as ffmpeg:
+            await bot._after_track()
+            assert bot._stop_requested is False
+            assert bot._hold_advance is True
+            assert bot._wake_after_stop is True
+
+            def _drop_coro(coro, _loop):
+                """Close the scheduled pump; we await _pump_queue inline below.
+                RU: Закрывает запланированный pump; ниже await _pump_queue inline.
+                """
+                coro.close()
+                return MagicMock()
+
+            with patch(
+                "bot.asyncio.run_coroutine_threadsafe", side_effect=_drop_coro
+            ) as schedule:
+                bot.nudge_playback()
+                schedule.assert_called_once()
+            assert bot._hold_advance is False
+            await bot._pump_queue()
+        return ffmpeg, fake_source
+
+    ffmpeg, fake_source = asyncio.run(_run())
+    assert bot._hold_advance is False
+    assert bot._stop_requested is False
+    ffmpeg.assert_called_once_with(str(audio))
+    voice.play.assert_called_once()
+    assert voice.play.call_args.args[0] is fake_source
+    assert queue.snapshot()["nowPlaying"]["trackId"] == "after-stop"
