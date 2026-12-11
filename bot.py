@@ -182,8 +182,8 @@ class DiscordBotService:
         """Kick playback when the queue changes and the bot is idle in VC.
         RU: Запускает воспроизведение при изменении очереди, если бот в VC и простаивает.
 
-        While Stop gates the pump, remember the wake so enqueue is not lost.
-        RU: Пока Stop блокирует pump, запоминаем wake, чтобы enqueue не потерялся.
+        While Stop/hold gates the pump, remember the wake so enqueue is not lost.
+        RU: Пока Stop/hold блокирует pump, запоминаем wake, чтобы enqueue не потерялся.
         """
         if not self.enabled or not self._loop or not self._ready.is_set():
             return
@@ -191,6 +191,9 @@ class DiscordBotService:
             self._wake_after_stop = True
             return
         if self._hold_advance:
+            # Delete/release holds advance; remember wake for post-unlink nudge.
+            # RU: Delete/release держит advance; запоминаем wake для nudge после unlink.
+            self._wake_after_stop = True
             return
         if self._voice and self._voice.is_connected() and not self._voice.is_playing():
             asyncio.run_coroutine_threadsafe(self._pump_queue(), self._loop)
@@ -289,13 +292,14 @@ class DiscordBotService:
         return self._run(self._stop())
 
     def release_current_for_delete(self, track_id: str) -> dict[str, Any]:
-        """Remove track from queue, stop voice, wait for FFmpeg after; do not advance yet.
-        RU: Убирает трек из очереди, останавливает voice, ждёт FFmpeg after; пока не продвигает.
+        """Remove track from queue; stop voice only if still current; wait for after; no advance.
+        RU: Убирает трек из очереди; stop voice только если ещё текущий; ждёт after; без продвижения.
 
         Used by DELETE so unlink runs only after the player releases the file, and so the
-        same trackId cannot be pumped again before the file is gone.
+        same trackId cannot be pumped again before the file is gone. Stale deletes must not
+        stop a already-advanced next track.
         RU: Для DELETE: unlink только после отпускания файла плеером; тот же trackId
-        не сможет снова попасть в pump до удаления файла.
+        не попадёт в pump до удаления. Устаревший delete не должен стопать уже следующий трек.
         """
         if not self.enabled or not self._loop:
             self.queue.remove_track(track_id)
@@ -309,11 +313,15 @@ class DiscordBotService:
         if not self.enabled or not self._loop or not self._ready.is_set():
             return
         if self._stop_requested or self._hold_advance:
+            # Nudge during gate: remember so a later clear can still start pending items.
+            # RU: Nudge во время gate: запоминаем, чтобы позже всё равно стартовали pending.
+            self._wake_after_stop = True
             return
         if not self._voice or not self._voice.is_connected():
             return
         if self._voice.is_playing() or self._voice.is_paused():
             return
+        self._wake_after_stop = False
         asyncio.run_coroutine_threadsafe(self._pump_queue(), self._loop)
 
     async def _join(self, guild_id: int, channel_id: int) -> dict[str, Any]:
@@ -405,30 +413,42 @@ class DiscordBotService:
         return self.status()
 
     async def _release_current_for_delete(self, track_id: str) -> dict[str, Any]:
-        """Drop trackId from queue/nowPlaying, stop voice, wait for after; no advance.
-        RU: Убирает trackId из очереди/nowPlaying, stop voice, ждёт after; без продвижения.
+        """Drop trackId from queue/nowPlaying; stop voice only if still current; wait for after.
+        RU: Убирает trackId из очереди/nowPlaying; stop voice только если ещё текущий; ждёт after.
 
-        Removing first prevents a double-pump from reopening the same file before unlink.
-        RU: Удаление сначала не даёт double-pump снова открыть тот же файл до unlink.
+        Hold advance before any mutation so a concurrent after cannot promote the next item,
+        then stop only when nowPlaying still matches trackId (stale delete must not kill the next track).
+        RU: Hold advance до мутаций, чтобы concurrent after не продвинул очередь; stop только если
+        nowPlaying всё ещё этот trackId (устаревший delete не должен убивать следующий трек).
         """
-        self.queue.remove_track(track_id)
+        # Gate first: block _after_track / _on_queue_change advance during the race window.
+        # RU: Сначала gate: блокируем продвижение _after_track / _on_queue_change в окне гонки.
+        self._hold_advance = True
+        try:
+            now = self.queue.snapshot().get("nowPlaying")
+            is_current = bool(now and now.get("trackId") == track_id)
+            playing = bool(
+                self._voice
+                and self._voice.is_connected()
+                and (self._voice.is_playing() or self._voice.is_paused())
+            )
 
-        if self._voice and self._voice.is_connected() and (
-            self._voice.is_playing() or self._voice.is_paused()
-        ):
-            self._hold_advance = True
-            done = self._arm_playback_done()
-            try:
+            # Remove before stop so after cannot re-open the same file via double-pump.
+            # RU: Удаляем до stop, чтобы after не открыл тот же файл через double-pump.
+            self.queue.remove_track(track_id)
+
+            if is_current and playing:
+                done = self._arm_playback_done()
                 self._voice.stop()
                 await self._wait_playback_done(done)
-            finally:
-                self._hold_advance = False
-                # Belt-and-suspenders if after never ran (mocks / odd clients).
-                # RU: На всякий случай, если after не вызвали (моки / странные клиенты).
-                now = self.queue.snapshot().get("nowPlaying")
-                if now and now.get("trackId") == track_id:
-                    self.queue.clear_now_playing()
-                self._signal_playback_done()
+        finally:
+            self._hold_advance = False
+            # Belt-and-suspenders if after never ran (mocks / odd clients).
+            # RU: На всякий случай, если after не вызвали (моки / странные клиенты).
+            now = self.queue.snapshot().get("nowPlaying")
+            if now and now.get("trackId") == track_id:
+                self.queue.clear_now_playing()
+            self._signal_playback_done()
         return self.status()
 
     async def _stop(self) -> dict[str, Any]:
@@ -458,6 +478,9 @@ class DiscordBotService:
                 self._wake_after_stop = True
                 return
             if self._hold_advance:
+                # Hold during delete/release: defer wake for post-unlink nudge.
+                # RU: Hold во время delete/release: откладываем wake для nudge после unlink.
+                self._wake_after_stop = True
                 return
             if not self._voice or not self._voice.is_connected():
                 return

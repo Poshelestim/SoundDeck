@@ -327,6 +327,123 @@ def test_delete_unlink_failure_returns_json_error(flask_client, monkeypatch):
     assert Path(track["path"]).exists()
 
 
+def test_delete_release_failure_fails_closed_no_unlink(flask_client, monkeypatch):
+    """Release failure must return 503 and keep the library file (no unlink).
+    RU: Ошибка release должна вернуть 503 и сохранить файл библиотеки (без unlink).
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="Stuck").get_json()["track"]
+    track_id = track["id"]
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": track_id,
+            "title": track["nickname"],
+            "filename": track["filename"],
+            "path": track["path"],
+        }
+    )
+
+    def _release(_track_id: str):
+        """Simulate Discord release raising before FFmpeg releases the file.
+        RU: Симулирует падение Discord release до отпускания файла FFmpeg.
+        """
+        raise RuntimeError("voice client hung")
+
+    nudge = MagicMock()
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={"connected": True, "playing": True, "paused": False}
+        ),
+    )
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", _release)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", nudge)
+
+    res = flask_client.delete(f"/api/tracks/{track_id}")
+    assert res.status_code == 503
+    body = res.get_json()
+    assert body["ok"] is False
+    assert "release" in body["error"].lower()
+    nudge.assert_not_called()
+
+    listed = flask_client.get("/api/tracks").get_json()["tracks"]
+    assert any(t["id"] == track_id for t in listed)
+    assert Path(track["path"]).exists()
+    # nowPlaying left for the client to retry after a successful release later.
+    # RU: nowPlaying остаётся — клиент может повторить после успешного release.
+    assert app_module.queue.snapshot()["nowPlaying"]["trackId"] == track_id
+
+
+def test_delete_nudge_after_release_even_if_unlink_busy(flask_client, monkeypatch):
+    """After successful release, nudge must run even when unlink returns 409.
+    RU: После успешного release nudge должен вызваться даже если unlink вернул 409.
+
+    Prevents remaining queue items from staying idle after playback was stopped.
+    RU: Не даёт оставшимся элементам очереди зависнуть после остановки playback.
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="Busy").get_json()["track"]
+    track_id = track["id"]
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": track_id,
+            "title": track["nickname"],
+            "filename": track["filename"],
+            "path": track["path"],
+        }
+    )
+
+    order: list[str] = []
+
+    def _release(tid: str):
+        """Record release and clear queue/nowPlaying for the deleted id.
+        RU: Фиксирует release и очищает очередь/nowPlaying для удаляемого id.
+        """
+        order.append("release")
+        app_module.queue.remove_track(tid)
+        return {"connected": True, "playing": False, "paused": False}
+
+    def _locked_unlink(self, *args, **kwargs):
+        """Keep the file locked so delete_track raises SoundManagerError 409.
+        RU: Держит файл заблокированным, чтобы delete_track бросил SoundManagerError 409.
+        """
+        order.append("unlink")
+        raise PermissionError("file in use")
+
+    def _nudge():
+        """Record nudge that must still run after the busy unlink failure.
+        RU: Фиксирует nudge, который всё равно должен выполниться после busy unlink.
+        """
+        order.append("nudge")
+
+    monkeypatch.setattr(Path, "unlink", _locked_unlink)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={"connected": True, "playing": True, "paused": False}
+        ),
+    )
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", _release)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", _nudge)
+
+    res = flask_client.delete(f"/api/tracks/{track_id}")
+    assert res.status_code == 409
+    body = res.get_json()
+    assert body["ok"] is False
+    assert "busy" in body["error"].lower()
+    assert order == ["release", "unlink", "unlink", "nudge"]  # retry then nudge
+    assert Path(track["path"]).exists()
+    listed = flask_client.get("/api/tracks").get_json()["tracks"]
+    assert any(t["id"] == track_id for t in listed)
+
+
 def test_rename_updates_queue_and_now_playing_titles(flask_client):
     """Bug 3: renaming a track refreshes title snapshots in queue and nowPlaying.
     RU: Баг 3: переименование трека обновляет снимки title в очереди и nowPlaying.

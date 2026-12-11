@@ -151,10 +151,12 @@ def _register_routes(flask_app: Flask) -> None:
         """Delete a track from library/queue; wait for FFmpeg release before unlink.
         RU: Удаляет трек из библиотеки/очереди; ждёт отпускания FFmpeg до unlink.
 
-        When current (playing/paused): remove from queue first, stop without advancing,
-        wait for Discord after/FFmpeg cleanup, then unlink, then nudge the next item.
-        RU: Если текущий (играет/пауза): сначала убрать из очереди, stop без продвижения,
-        дождаться after/FFmpeg, затем unlink, затем nudge следующего.
+        When current (playing/paused): release (stop without advancing, wait for after),
+        then unlink, then nudge. Release failure fails closed (no unlink). After a successful
+        release, nudge still runs even if unlink returns 409 so remaining queue items start.
+        RU: Если текущий (играет/пауза): release (stop без продвижения, ждать after),
+        затем unlink, затем nudge. Ошибка release — fail-closed (без unlink). После успешного
+        release nudge всё равно вызывается даже при 409 на unlink, чтобы стартовали остальные.
         """
         # Capture before release/remove clears nowPlaying for this id.
         # RU: Запоминаем до того, как release/remove сбросят nowPlaying для этого id.
@@ -162,28 +164,42 @@ def _register_routes(flask_app: Flask) -> None:
         was_current = bool(now and now.get("trackId") == track_id)
 
         released = False
-        if was_current:
-            status = bot.status()
-            if status.get("connected") and (
-                status.get("playing") or status.get("paused")
-            ):
-                try:
-                    bot.release_current_for_delete(track_id)
-                    released = True
-                except Exception:  # noqa: BLE001
-                    logger.exception("Release before delete failed")
-
-        if not released:
-            queue.remove_track(track_id)
-
-        track = sounds.delete_track(track_id)
-        # Safe to advance now that the deleted file is unlinked / gone from the queue.
-        # RU: Можно продвигать очередь: удалённый файл уже unlink / убран из очереди.
+        should_nudge = False
         try:
-            bot.nudge_playback()
-        except Exception:  # noqa: BLE001
-            logger.exception("Nudge after delete failed")
-        return jsonify({"ok": True, "track": track})
+            if was_current:
+                status = bot.status()
+                if status.get("connected") and (
+                    status.get("playing") or status.get("paused")
+                ):
+                    try:
+                        bot.release_current_for_delete(track_id)
+                        released = True
+                        # Playback stopped / queue cleared for this id — wake remaining items
+                        # even if the subsequent unlink fails (busy file → 409).
+                        # RU: Playback остановлен / очередь очищена для id — будим остальные
+                        # даже если последующий unlink упадёт (занятый файл → 409).
+                        should_nudge = True
+                    except Exception:  # noqa: BLE001
+                        logger.exception("Release before delete failed")
+                        return _error(
+                            "Failed to release track from playback; try again",
+                            503,
+                        )
+
+            if not released:
+                queue.remove_track(track_id)
+
+            track = sounds.delete_track(track_id)
+            should_nudge = True
+            return jsonify({"ok": True, "track": track})
+        finally:
+            # Safe to advance once released and/or unlinked / gone from the queue.
+            # RU: Можно продвигать очередь после release и/или unlink / очистки очереди.
+            if should_nudge:
+                try:
+                    bot.nudge_playback()
+                except Exception:  # noqa: BLE001
+                    logger.exception("Nudge after delete failed")
 
     @flask_app.get("/media/<path:filename>")
     def media(filename: str):

@@ -574,3 +574,138 @@ def test_on_queue_change_records_wake_while_stopped(bot_pair):
     assert bot._wake_after_stop is True
     schedule.assert_not_called()
     assert queue.snapshot()["queue"] == []
+
+
+def test_on_queue_change_records_wake_while_hold_advance(bot_pair):
+    """_on_queue_change during delete hold records deferred wake instead of pumping.
+    RU: _on_queue_change во время hold delete запоминает deferred wake вместо pump.
+    """
+    bot, queue, _ = bot_pair
+    bot.token = "unit-test-placeholder"
+    bot._loop = object()
+    bot._ready.set()
+    bot._hold_advance = True
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = False
+    bot._voice = voice
+
+    with patch("bot.asyncio.run_coroutine_threadsafe") as schedule:
+        bot._on_queue_change()
+    assert bot._wake_after_stop is True
+    schedule.assert_not_called()
+
+
+def test_release_does_not_stop_already_advanced_next_track(bot_pair, tmp_path):
+    """Stale delete of track A must not stop voice when nowPlaying is already B.
+    RU: Устаревший delete трека A не должен стопать voice, если nowPlaying уже B.
+
+    Simulates natural end advancing A→B before release(A) runs (Flask was_current race).
+    RU: Симулирует natural end A→B до release(A) (гонка Flask was_current).
+    """
+    bot, queue, _ = bot_pair
+    a_path = tmp_path / "a.wav"
+    b_path = tmp_path / "b.wav"
+    a_path.write_bytes(b"RIFF")
+    b_path.write_bytes(b"RIFF")
+
+    # Queue still has a leftover copy of A; B is already now-playing.
+    # RU: В очереди ещё копия A; B уже now-playing.
+    queue.enqueue(
+        {
+            "id": "a",
+            "nickname": "A",
+            "filename": "a.wav",
+            "path": str(a_path),
+            "url": "/media/a.wav",
+        }
+    )
+    queue.set_now_playing(
+        {
+            "itemId": "np-b",
+            "trackId": "b",
+            "title": "B",
+            "filename": "b.wav",
+            "path": str(b_path),
+        }
+    )
+
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = True
+    voice.is_paused.return_value = False
+
+    async def _run():
+        """Release A while B is current; stop must not be called.
+        RU: Release A, пока текущий B; stop не должен вызываться.
+        """
+        bot._loop = asyncio.get_running_loop()
+        bot._voice = voice
+        bot._ready.set()
+        with patch("bot.discord.FFmpegPCMAudio") as ffmpeg:
+            await bot._release_current_for_delete("a")
+        return ffmpeg
+
+    ffmpeg = asyncio.run(_run())
+    voice.stop.assert_not_called()
+    ffmpeg.assert_not_called()
+    voice.play.assert_not_called()
+    assert bot._hold_advance is False
+    snap = queue.snapshot()
+    assert snap["nowPlaying"]["trackId"] == "b"
+    assert snap["queue"] == []  # leftover A copies removed; B left playing
+
+
+def test_release_sets_hold_before_remove_track(bot_pair, tmp_path):
+    """_hold_advance must be True before remove_track notifies listeners.
+    RU: _hold_advance должен быть True до того, как remove_track уведомит слушателей.
+    """
+    bot, queue, _ = bot_pair
+    audio = tmp_path / "held.wav"
+    audio.write_bytes(b"RIFF")
+    queue.set_now_playing(
+        {
+            "itemId": "np",
+            "trackId": "held",
+            "title": "Held",
+            "filename": "held.wav",
+            "path": str(audio),
+        }
+    )
+
+    seen_hold: list[bool] = []
+
+    def _listener():
+        """Capture hold flag at the moment remove_track notifies.
+        RU: Фиксирует флаг hold в момент notify от remove_track.
+        """
+        seen_hold.append(bot._hold_advance)
+
+    queue.add_listener(_listener)
+
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = True
+    voice.is_paused.return_value = False
+
+    async def _run():
+        """Release while capturing hold during remove_track notify.
+        RU: Release с фиксацией hold во время notify remove_track.
+        """
+        bot._loop = asyncio.get_running_loop()
+        bot._voice = voice
+
+        def _stop():
+            """Fire after while hold is set.
+            RU: Вызывает after, пока hold установлен.
+            """
+            voice.is_playing.return_value = False
+            asyncio.get_running_loop().create_task(bot._after_track())
+
+        voice.stop.side_effect = _stop
+        with patch("bot.discord.FFmpegPCMAudio"):
+            await bot._release_current_for_delete("held")
+
+    asyncio.run(_run())
+    assert seen_hold  # remove_track notified
+    assert all(seen_hold)  # hold was already True on every notify during release

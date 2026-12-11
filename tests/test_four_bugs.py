@@ -376,3 +376,93 @@ def test_bug4_release_unlocks_file_so_unlink_succeeds(flask_client, monkeypatch)
     assert order.index("release") < order.index("unlink")
     assert flask_client.get("/api/tracks").get_json()["tracks"] == []
     assert not Path(track["path"]).exists()
+
+
+def test_bug4_release_failure_fails_closed_keeps_file(flask_client, monkeypatch):
+    """Bug 4 follow-up: release error must not proceed to unlink (503 JSON).
+    RU: Дополнение бага 4: ошибка release не должна доходить до unlink (503 JSON).
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="Stuck").get_json()["track"]
+    track_id = track["id"]
+    app_module.queue.set_now_playing(_now_playing_item(track))
+
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={"connected": True, "playing": True, "paused": False}
+        ),
+    )
+    monkeypatch.setattr(
+        app_module.bot,
+        "release_current_for_delete",
+        MagicMock(side_effect=RuntimeError("hang")),
+    )
+    nudge = MagicMock()
+    monkeypatch.setattr(app_module.bot, "nudge_playback", nudge)
+
+    res = flask_client.delete(f"/api/tracks/{track_id}")
+    assert res.status_code == 503
+    assert res.get_json()["ok"] is False
+    nudge.assert_not_called()
+    assert Path(track["path"]).exists()
+    assert any(
+        t["id"] == track_id
+        for t in flask_client.get("/api/tracks").get_json()["tracks"]
+    )
+
+
+def test_bug4_nudge_runs_when_unlink_busy_after_release(flask_client, monkeypatch):
+    """Bug 4 follow-up: nudge after release even when unlink is still busy (409).
+    RU: Дополнение бага 4: nudge после release даже если unlink ещё занят (409).
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="Busy").get_json()["track"]
+    track_id = track["id"]
+    app_module.queue.set_now_playing(_now_playing_item(track))
+
+    order: list[str] = []
+
+    def _release(tid: str):
+        """Record release then clear queue state for the id.
+        RU: Фиксирует release и очищает состояние очереди для id.
+        """
+        order.append("release")
+        app_module.queue.remove_track(tid)
+        return {"connected": True, "playing": False, "paused": False}
+
+    def _locked_unlink(self, *args, **kwargs):
+        """Fail unlink to force 409 after release already stopped playback.
+        RU: Ломает unlink, чтобы получить 409 после того, как release уже остановил playback.
+        """
+        order.append("unlink")
+        raise PermissionError("file in use")
+
+    def _nudge():
+        """Record nudge that must follow the busy unlink failure.
+        RU: Фиксирует nudge, который должен идти после ошибки busy unlink.
+        """
+        order.append("nudge")
+
+    monkeypatch.setattr(Path, "unlink", _locked_unlink)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={"connected": True, "playing": True, "paused": False}
+        ),
+    )
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", _release)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", _nudge)
+
+    res = flask_client.delete(f"/api/tracks/{track_id}")
+    assert res.status_code == 409
+    assert res.get_json()["ok"] is False
+    assert order[0] == "release"
+    assert "nudge" in order
+    assert order.index("release") < order.index("nudge")
+    assert Path(track["path"]).exists()
