@@ -297,9 +297,12 @@ class DiscordBotService:
 
         Used by DELETE so unlink runs only after the player releases the file, and so the
         same trackId cannot be pumped again before the file is gone. Stale deletes must not
-        stop a already-advanced next track.
+        stop a already-advanced next track. When the deleted id is (or was) current, hold stays
+        set until nudge_playback() so unlink cannot race a re-pump of the same file.
         RU: Для DELETE: unlink только после отпускания файла плеером; тот же trackId
         не попадёт в pump до удаления. Устаревший delete не должен стопать уже следующий трек.
+        Если удаляемый id текущий — hold держится до nudge_playback(), чтобы unlink не
+        гонялся с повторным pump того же файла.
         """
         if not self.enabled or not self._loop:
             self.queue.remove_track(track_id)
@@ -307,14 +310,17 @@ class DiscordBotService:
         return self._run(self._release_current_for_delete(track_id))
 
     def nudge_playback(self) -> None:
-        """Schedule a queue pump when connected, idle, and not held/stopped.
-        RU: Планирует pump очереди, если подключены, простаиваем и нет hold/stop.
+        """Clear delete hold (if any) and schedule a queue pump when connected and idle.
+        RU: Снимает delete-hold (если был) и планирует pump очереди при подключении и простое.
         """
+        # Unlink window is over (or delete finished); always drop hold before gating checks.
+        # RU: Окно unlink закончилось (или delete завершён); всегда снимаем hold до проверок gate.
+        self._hold_advance = False
         if not self.enabled or not self._loop or not self._ready.is_set():
             return
-        if self._stop_requested or self._hold_advance:
-            # Nudge during gate: remember so a later clear can still start pending items.
-            # RU: Nudge во время gate: запоминаем, чтобы позже всё равно стартовали pending.
+        if self._stop_requested:
+            # Nudge during stop gate: remember so a later clear can still start pending items.
+            # RU: Nudge во время stop-gate: запоминаем, чтобы позже всё равно стартовали pending.
             self._wake_after_stop = True
             return
         if not self._voice or not self._voice.is_connected():
@@ -418,12 +424,17 @@ class DiscordBotService:
 
         Hold advance before any mutation so a concurrent after cannot promote the next item,
         then stop only when nowPlaying still matches trackId (stale delete must not kill the next track).
+        If this id is current, leave hold set until nudge_playback() so unlink cannot race a re-pump.
+        Stale deletes clear hold immediately so the already-advanced next track can finish normally.
         RU: Hold advance до мутаций, чтобы concurrent after не продвинул очередь; stop только если
         nowPlaying всё ещё этот trackId (устаревший delete не должен убивать следующий трек).
+        Если id текущий — hold остаётся до nudge_playback(), чтобы unlink не гонялся с re-pump.
+        Устаревший delete сразу снимает hold, чтобы уже продвинутый следующий трек мог завершиться.
         """
         # Gate first: block _after_track / _on_queue_change advance during the race window.
         # RU: Сначала gate: блокируем продвижение _after_track / _on_queue_change в окне гонки.
         self._hold_advance = True
+        hold_for_unlink = False
         try:
             now = self.queue.snapshot().get("nowPlaying")
             is_current = bool(now and now.get("trackId") == track_id)
@@ -441,8 +452,19 @@ class DiscordBotService:
                 done = self._arm_playback_done()
                 self._voice.stop()
                 await self._wait_playback_done(done)
+            elif is_current:
+                # Idle current (between pop and play / after not yet cleared): wait if after is in flight.
+                # RU: Idle current (между pop и play / after ещё не очистил): ждём, если after в полёте.
+                done = self._playback_done
+                if done is not None and not done.is_set():
+                    await self._wait_playback_done(done)
+
+            # Keep hold through Flask unlink only when we actually released the current id.
+            # RU: Держим hold через Flask unlink только если реально отпустили текущий id.
+            hold_for_unlink = is_current
         finally:
-            self._hold_advance = False
+            if not hold_for_unlink:
+                self._hold_advance = False
             # Belt-and-suspenders if after never ran (mocks / odd clients).
             # RU: На всякий случай, если after не вызвали (моки / странные клиенты).
             now = self.queue.snapshot().get("nowPlaying")
@@ -492,6 +514,13 @@ class DiscordBotService:
                 self.queue.clear_now_playing()
                 return
 
+            # Re-check gates after pop: delete hold may have landed mid-pump on another task.
+            # RU: Повторно проверяем gate после pop: delete-hold мог встать mid-pump на другой задаче.
+            if self._hold_advance or self._stop_requested:
+                self.queue.clear_now_playing()
+                self._wake_after_stop = True
+                return
+
             path = item.get("path")
             if not path or not os.path.exists(path):
                 logger.error("Missing audio file for queue item: %s", item)
@@ -505,6 +534,13 @@ class DiscordBotService:
                 logger.exception("FFmpeg source failed for %s: %s", path, exc)
                 self.queue.clear_now_playing()
                 asyncio.get_running_loop().create_task(self._pump_queue())
+                return
+
+            if self._hold_advance or self._stop_requested:
+                # File opened but delete/stop won the race — do not start playback.
+                # RU: Файл открыт, но delete/stop выиграл гонку — не стартуем playback.
+                self.queue.clear_now_playing()
+                self._wake_after_stop = True
                 return
 
             def after_play(error: Exception | None) -> None:
@@ -530,6 +566,11 @@ class DiscordBotService:
                 # Delete/release path waits here; caller unlinks then nudges playback.
                 # RU: Путь delete/release ждёт здесь; вызывающий делает unlink и nudge.
                 self._skip_requested = False
+                if self._stop_requested:
+                    # Stop completed under delete hold — clear sticky gate; defer pump until hold lifts.
+                    # RU: Stop завершился под delete-hold — снимаем залипший gate; pump после снятия hold.
+                    self._stop_requested = False
+                    self._wake_after_stop = self._wake_after_stop or self.queue.has_pending()
                 return
             if self._stop_requested:
                 self._stop_requested = False

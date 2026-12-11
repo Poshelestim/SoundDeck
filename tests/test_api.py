@@ -327,6 +327,79 @@ def test_delete_unlink_failure_returns_json_error(flask_client, monkeypatch):
     assert Path(track["path"]).exists()
 
 
+def test_delete_busy_non_current_preserves_queue(flask_client, monkeypatch):
+    """Non-current delete must not drop queue rows when unlink returns 409.
+    RU: Delete не-текущего не должен выкидывать queue при unlink 409.
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="Queued").get_json()["track"]
+    flask_client.post("/api/queue", json={"trackId": track["id"]})
+    flask_client.post("/api/queue", json={"trackId": track["id"]})
+    assert len(flask_client.get("/api/queue").get_json()["queue"]) == 2
+
+    def _locked_unlink(self, *args, **kwargs):
+        """Simulate busy unlink for a queued (non-current) track.
+        RU: Симулирует busy unlink для трека в очереди (не текущего).
+        """
+        raise PermissionError("file in use")
+
+    monkeypatch.setattr(Path, "unlink", _locked_unlink)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", MagicMock())
+
+    res = flask_client.delete(f"/api/tracks/{track['id']}")
+    assert res.status_code == 409
+    snap = flask_client.get("/api/queue").get_json()
+    assert len(snap["queue"]) == 2
+    assert all(item["trackId"] == track["id"] for item in snap["queue"])
+
+
+def test_delete_idle_nowplaying_still_releases(flask_client, monkeypatch):
+    """Current nowPlaying must release even when Discord reports idle (not playing/paused).
+    RU: Текущий nowPlaying должен делать release даже если Discord idle (не playing/paused).
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="IdleNP").get_json()["track"]
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": track["id"],
+            "title": track["nickname"],
+            "filename": track["filename"],
+            "path": track["path"],
+        }
+    )
+
+    def _release(track_id: str):
+        """Simulate release for an idle current track.
+        RU: Симулирует release для idle текущего трека.
+        """
+        app_module.queue.remove_track(track_id)
+        return {"ok": True}
+
+    release = MagicMock(side_effect=_release)
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", release)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", MagicMock())
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={
+                "connected": True,
+                "playing": False,
+                "paused": False,
+            }
+        ),
+    )
+
+    res = flask_client.delete(f"/api/tracks/{track['id']}")
+    assert res.status_code == 200
+    assert release.call_count == 1
+    assert app_module.queue.snapshot()["nowPlaying"] is None
+
+
 def test_delete_release_failure_fails_closed_no_unlink(flask_client, monkeypatch):
     """Release failure must return 503 and keep the library file (no unlink).
     RU: Ошибка release должна вернуть 503 и сохранить файл библиотеки (без unlink).

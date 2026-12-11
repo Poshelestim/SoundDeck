@@ -151,12 +151,18 @@ def _register_routes(flask_app: Flask) -> None:
         """Delete a track from library/queue; wait for FFmpeg release before unlink.
         RU: Удаляет трек из библиотеки/очереди; ждёт отпускания FFmpeg до unlink.
 
-        When current (playing/paused): release (stop without advancing, wait for after),
-        then unlink, then nudge. Release failure fails closed (no unlink). After a successful
-        release, nudge still runs even if unlink returns 409 so remaining queue items start.
-        RU: Если текущий (играет/пауза): release (stop без продвижения, ждать after),
-        затем unlink, затем nudge. Ошибка release — fail-closed (без unlink). После успешного
-        release nudge всё равно вызывается даже при 409 на unlink, чтобы стартовали остальные.
+        When current and Discord is connected: release (stop without advancing, wait for after),
+        then unlink, then nudge (nudge also clears delete hold). Release on any current id while
+        connected — not only playing/paused — so idle nowPlaying gaps still wait for FFmpeg.
+        Non-current: unlink first, then remove from queue (409 keeps queue entries). Release
+        failure fails closed (no unlink). After a successful release, nudge still runs even if
+        unlink returns 409 so remaining queue items start.
+        RU: Если текущий и Discord подключён: release (stop без продвижения, ждать after),
+        затем unlink, затем nudge (nudge также снимает delete-hold). Release для любого текущего
+        id при connected — не только playing/paused — чтобы idle nowPlaying тоже ждал FFmpeg.
+        Не-текущий: сначала unlink, потом remove из очереди (409 сохраняет queue). Ошибка
+        release — fail-closed (без unlink). После успешного release nudge всё равно вызывается
+        даже при 409 на unlink, чтобы стартовали остальные.
         """
         # Capture before release/remove clears nowPlaying for this id.
         # RU: Запоминаем до того, как release/remove сбросят nowPlaying для этого id.
@@ -166,30 +172,27 @@ def _register_routes(flask_app: Flask) -> None:
         released = False
         should_nudge = False
         try:
-            if was_current:
-                status = bot.status()
-                if status.get("connected") and (
-                    status.get("playing") or status.get("paused")
-                ):
-                    try:
-                        bot.release_current_for_delete(track_id)
-                        released = True
-                        # Playback stopped / queue cleared for this id — wake remaining items
-                        # even if the subsequent unlink fails (busy file → 409).
-                        # RU: Playback остановлен / очередь очищена для id — будим остальные
-                        # даже если последующий unlink упадёт (занятый файл → 409).
-                        should_nudge = True
-                    except Exception:  # noqa: BLE001
-                        logger.exception("Release before delete failed")
-                        return _error(
-                            "Failed to release track from playback; try again",
-                            503,
-                        )
+            if was_current and bot.status().get("connected"):
+                try:
+                    bot.release_current_for_delete(track_id)
+                    released = True
+                    # Playback stopped / queue cleared for this id — wake remaining items
+                    # even if the subsequent unlink fails (busy file → 409).
+                    # RU: Playback остановлен / очередь очищена для id — будим остальные
+                    # даже если последующий unlink упадёт (занятый файл → 409).
+                    should_nudge = True
+                except Exception:  # noqa: BLE001
+                    logger.exception("Release before delete failed")
+                    return _error(
+                        "Failed to release track from playback; try again",
+                        503,
+                    )
 
+            # Unlink before dropping non-released queue rows so a busy-file 409 keeps queue state.
+            # RU: Unlink до очистки queue (без release), чтобы busy-file 409 сохранил состояние очереди.
+            track = sounds.delete_track(track_id)
             if not released:
                 queue.remove_track(track_id)
-
-            track = sounds.delete_track(track_id)
             should_nudge = True
             return jsonify({"ok": True, "track": track})
         finally:

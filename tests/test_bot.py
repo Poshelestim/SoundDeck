@@ -411,6 +411,10 @@ def test_release_current_for_delete_waits_for_after_before_returning(bot_pair, t
 
     ffmpeg = asyncio.run(_run())
     assert order == ["stop", "after", "release_done"]
+    # Hold stays until Flask unlink + nudge_playback clears it.
+    # RU: Hold держится, пока Flask unlink + nudge_playback его не снимут.
+    assert bot._hold_advance is True
+    bot.nudge_playback()
     assert bot._hold_advance is False
     ffmpeg.assert_not_called()
     voice.play.assert_not_called()
@@ -650,10 +654,42 @@ def test_release_does_not_stop_already_advanced_next_track(bot_pair, tmp_path):
     voice.stop.assert_not_called()
     ffmpeg.assert_not_called()
     voice.play.assert_not_called()
+    # Stale delete must not leave hold set (B must be able to advance).
+    # RU: Устаревший delete не должен оставлять hold (B должен иметь возможность продвинуться).
     assert bot._hold_advance is False
     snap = queue.snapshot()
     assert snap["nowPlaying"]["trackId"] == "b"
     assert snap["queue"] == []  # leftover A copies removed; B left playing
+
+
+def test_after_track_clears_stop_requested_under_delete_hold(bot_pair):
+    """Stop during delete hold must not leave _stop_requested sticky after after runs.
+    RU: Stop во время delete-hold не должен оставлять _stop_requested залипшим после after.
+    """
+    bot, queue, _ = bot_pair
+    bot._hold_advance = True
+    bot._stop_requested = True
+    queue.enqueue(
+        {
+            "id": "later",
+            "nickname": "Later",
+            "filename": "later.wav",
+            "path": "later.wav",
+            "url": "/media/later.wav",
+        }
+    )
+
+    async def _run():
+        """Fire after under hold+stop and assert stop gate clears.
+        RU: Вызывает after при hold+stop и проверяет снятие stop-gate.
+        """
+        bot._loop = asyncio.get_running_loop()
+        await bot._after_track()
+
+    asyncio.run(_run())
+    assert bot._stop_requested is False
+    assert bot._hold_advance is True  # hold cleared only by nudge after unlink
+    assert bot._wake_after_stop is True  # pending item remembered for post-hold nudge
 
 
 def test_release_sets_hold_before_remove_track(bot_pair, tmp_path):
