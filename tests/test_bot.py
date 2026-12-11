@@ -180,7 +180,11 @@ def test_pump_queue_plays_with_mocked_voice(bot_pair, tmp_path):
         return ffmpeg, fake_source
 
     ffmpeg, fake_source = asyncio.run(_run())
-    ffmpeg.assert_called_once_with(str(audio))
+    ffmpeg.assert_called_once_with(
+        str(audio),
+        before_options="-nostdin",
+        options="-vn",
+    )
     voice.play.assert_called_once()
     assert voice.play.call_args.args[0] is fake_source
     assert queue.snapshot()["nowPlaying"]["trackId"] == "t1"
@@ -564,7 +568,11 @@ def test_after_track_wakes_enqueue_missed_during_stop(bot_pair, tmp_path):
     ffmpeg, fake_source = asyncio.run(_run())
     assert bot._stop_requested is False
     assert bot._wake_after_stop is False
-    ffmpeg.assert_called_once_with(str(audio))
+    ffmpeg.assert_called_once_with(
+        str(audio),
+        before_options="-nostdin",
+        options="-vn",
+    )
     voice.play.assert_called_once()
     assert voice.play.call_args.args[0] is fake_source
     assert queue.snapshot()["nowPlaying"]["trackId"] == "next"
@@ -609,6 +617,40 @@ def test_on_queue_change_records_wake_while_hold_advance(bot_pair):
         bot._on_queue_change()
     assert bot._wake_after_stop is True
     schedule.assert_not_called()
+
+
+def test_schedule_pump_uses_create_task_on_same_loop(bot_pair):
+    """_schedule_pump on the bot loop must create_task, not run_coroutine_threadsafe.
+    RU: _schedule_pump на bot loop должен create_task, а не run_coroutine_threadsafe.
+
+    Re-entrant notify from pop_next/clear_now_playing used to call
+    run_coroutine_threadsafe from the loop thread and block voice heartbeats.
+    RU: Реентерабельный notify из pop_next/clear_now_playing вызывал
+    run_coroutine_threadsafe из потока loop и глушил voice heartbeat.
+    """
+    bot, _queue, _ = bot_pair
+    loop = MagicMock()
+    bot._loop = loop
+    with patch("bot.asyncio.get_running_loop", return_value=loop):
+        with patch("bot.asyncio.run_coroutine_threadsafe") as schedule:
+            bot._schedule_pump()
+            schedule.assert_not_called()
+    loop.create_task.assert_called_once()
+    loop.create_task.call_args.args[0].close()
+
+
+def test_schedule_pump_uses_threadsafe_off_loop(bot_pair):
+    """_schedule_pump from a non-loop thread uses run_coroutine_threadsafe.
+    RU: _schedule_pump вне loop-потока использует run_coroutine_threadsafe.
+    """
+    bot, _queue, _ = bot_pair
+    bot._loop = MagicMock()
+    with patch("bot.asyncio.get_running_loop", side_effect=RuntimeError):
+        with patch("bot.asyncio.run_coroutine_threadsafe") as schedule:
+            bot._schedule_pump()
+            schedule.assert_called_once()
+    schedule_coro = schedule.call_args.args[0]
+    schedule_coro.close()
 
 
 def test_release_does_not_stop_already_advanced_next_track(bot_pair, tmp_path):
@@ -869,6 +911,14 @@ def test_hold_blocks_pump_until_nudge_plays_pending(bot_pair, tmp_path):
     voice.is_connected.return_value = True
     voice.is_playing.return_value = False
     voice.is_paused.return_value = False
+
+    def _mark_playing(*_a, **_k):
+        """After play(), report busy so a re-entrant pump does not pop empty.
+        RU: После play() считаемся busy, чтобы реентерабельный pump не сделал empty pop.
+        """
+        voice.is_playing.return_value = True
+
+    voice.play.side_effect = _mark_playing
     bot._voice = voice
     bot.token = "unit-test-placeholder"
     bot._ready.set()
@@ -887,27 +937,31 @@ def test_hold_blocks_pump_until_nudge_plays_pending(bot_pair, tmp_path):
             voice.play.assert_not_called()
             ffmpeg.assert_not_called()
 
-            # Avoid scheduling a second concurrent pump on the same loop.
-            # RU: Не планируем второй concurrent pump на том же loop.
-            def _drop_coro(coro, _loop):
+            # On the bot loop, nudge uses create_task — drop it; we pump inline below.
+            # RU: На bot loop nudge идёт через create_task — дропаем; ниже pump inline.
+            def _drop_task(coro):
                 """Close the scheduled pump; we await _pump_queue inline below.
                 RU: Закрывает запланированный pump; ниже await _pump_queue inline.
                 """
                 coro.close()
                 return MagicMock()
 
-            with patch(
-                "bot.asyncio.run_coroutine_threadsafe", side_effect=_drop_coro
-            ) as schedule:
-                bot.nudge_playback()
-                schedule.assert_called_once()
+            with patch.object(bot._loop, "create_task", side_effect=_drop_task) as schedule:
+                with patch("bot.asyncio.run_coroutine_threadsafe") as threadsafe:
+                    bot.nudge_playback()
+                    schedule.assert_called_once()
+                    threadsafe.assert_not_called()
             assert bot._hold_advance is False
             await bot._pump_queue()
         return ffmpeg, fake_source
 
     ffmpeg, fake_source = asyncio.run(_run())
     assert bot._hold_advance is False
-    ffmpeg.assert_called_once_with(str(audio))
+    ffmpeg.assert_called_once_with(
+        str(audio),
+        before_options="-nostdin",
+        options="-vn",
+    )
     voice.play.assert_called_once()
     assert voice.play.call_args.args[0] is fake_source
     assert queue.snapshot()["nowPlaying"]["trackId"] == "next"
@@ -946,6 +1000,14 @@ def test_stop_under_hold_then_nudge_pumps_pending(bot_pair, tmp_path):
     voice.is_connected.return_value = True
     voice.is_playing.return_value = False
     voice.is_paused.return_value = False
+
+    def _mark_playing(*_a, **_k):
+        """After play(), report busy so a re-entrant pump does not pop empty.
+        RU: После play() считаемся busy, чтобы реентерабельный pump не сделал empty pop.
+        """
+        voice.is_playing.return_value = True
+
+    voice.play.side_effect = _mark_playing
     bot._voice = voice
     bot.token = "unit-test-placeholder"
     bot._ready.set()
@@ -964,18 +1026,18 @@ def test_stop_under_hold_then_nudge_pumps_pending(bot_pair, tmp_path):
             assert bot._hold_advance is True
             assert bot._wake_after_stop is True
 
-            def _drop_coro(coro, _loop):
+            def _drop_task(coro):
                 """Close the scheduled pump; we await _pump_queue inline below.
                 RU: Закрывает запланированный pump; ниже await _pump_queue inline.
                 """
                 coro.close()
                 return MagicMock()
 
-            with patch(
-                "bot.asyncio.run_coroutine_threadsafe", side_effect=_drop_coro
-            ) as schedule:
-                bot.nudge_playback()
-                schedule.assert_called_once()
+            with patch.object(bot._loop, "create_task", side_effect=_drop_task) as schedule:
+                with patch("bot.asyncio.run_coroutine_threadsafe") as threadsafe:
+                    bot.nudge_playback()
+                    schedule.assert_called_once()
+                    threadsafe.assert_not_called()
             assert bot._hold_advance is False
             await bot._pump_queue()
         return ffmpeg, fake_source
@@ -983,7 +1045,11 @@ def test_stop_under_hold_then_nudge_pumps_pending(bot_pair, tmp_path):
     ffmpeg, fake_source = asyncio.run(_run())
     assert bot._hold_advance is False
     assert bot._stop_requested is False
-    ffmpeg.assert_called_once_with(str(audio))
+    ffmpeg.assert_called_once_with(
+        str(audio),
+        before_options="-nostdin",
+        options="-vn",
+    )
     voice.play.assert_called_once()
     assert voice.play.call_args.args[0] is fake_source
     assert queue.snapshot()["nowPlaying"]["trackId"] == "after-stop"

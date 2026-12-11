@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import struct
 import threading
 from typing import Any
 
@@ -112,6 +113,30 @@ class DiscordBotService:
             self._play_lock_loop = loop
         return self._play_lock
 
+    def _ensure_opus(self) -> None:
+        """Load libopus so PCM voice is actually encoded (not silent).
+        RU: Загружает libopus, чтобы PCM в voice реально кодировался (не тишина).
+        """
+        if discord.opus.is_loaded():
+            return
+        # Prefer discord.py's bundled Windows DLL; fall back to default discovery.
+        # RU: Сначала DLL из discord.py на Windows; иначе стандартный поиск.
+        target = "x64" if struct.calcsize("P") * 8 > 32 else "x86"
+        bundled = os.path.join(os.path.dirname(discord.opus.__file__), "bin", f"libopus-0.{target}.dll")
+        try:
+            if os.path.isfile(bundled):
+                discord.opus.load_opus(bundled)
+            elif not discord.opus._load_default():  # noqa: SLF001
+                logger.error("libopus failed to load — Discord playback will be silent")
+                return
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("libopus load failed: %s", exc)
+            return
+        if discord.opus.is_loaded():
+            logger.info("libopus loaded for Discord voice")
+        else:
+            logger.error("libopus still not loaded — Discord playback will be silent")
+
     def start(self) -> None:
         """Start the Discord gateway thread when a token is configured.
         RU: Запускает поток Discord gateway, если токен задан.
@@ -122,6 +147,7 @@ class DiscordBotService:
         if self._thread and self._thread.is_alive():
             return
 
+        self._ensure_opus()
         client = self._ensure_client()
 
         def runner() -> None:
@@ -178,6 +204,26 @@ class DiscordBotService:
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
         return future.result(timeout=timeout)
 
+    def _schedule_pump(self) -> None:
+        """Schedule _pump_queue without blocking the bot loop thread.
+        RU: Планирует _pump_queue, не блокируя поток bot loop.
+
+        Calling run_coroutine_threadsafe from the loop thread deadlocks heartbeats
+        (notify during pop_next/clear_now_playing → re-entrant schedule).
+        RU: Вызов run_coroutine_threadsafe из потока loop глушит heartbeat
+        (notify из pop_next/clear_now_playing → реентерабельный schedule).
+        """
+        if not self._loop:
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is self._loop:
+            self._loop.create_task(self._pump_queue())
+        else:
+            asyncio.run_coroutine_threadsafe(self._pump_queue(), self._loop)
+
     def _on_queue_change(self) -> None:
         """Kick playback when the queue changes and the bot is idle in VC.
         RU: Запускает воспроизведение при изменении очереди, если бот в VC и простаивает.
@@ -196,7 +242,7 @@ class DiscordBotService:
             self._wake_after_stop = True
             return
         if self._voice and self._voice.is_connected() and not self._voice.is_playing():
-            asyncio.run_coroutine_threadsafe(self._pump_queue(), self._loop)
+            self._schedule_pump()
 
     def status(self) -> dict[str, Any]:
         """Build a JSON-friendly Discord status snapshot for the UI/API.
@@ -328,7 +374,7 @@ class DiscordBotService:
         if self._voice.is_playing() or self._voice.is_paused():
             return
         self._wake_after_stop = False
-        asyncio.run_coroutine_threadsafe(self._pump_queue(), self._loop)
+        self._schedule_pump()
 
     async def _join(self, guild_id: int, channel_id: int) -> dict[str, Any]:
         """Connect or move to the target voice channel, then pump the queue.
@@ -529,7 +575,13 @@ class DiscordBotService:
                 return
 
             try:
-                source = discord.FFmpegPCMAudio(path)
+                # -nostdin: avoid Windows ffmpeg stdin stalls; -vn: audio-only PCM for Opus.
+                # RU: -nostdin: без зависаний stdin на Windows; -vn: только audio PCM под Opus.
+                source = discord.FFmpegPCMAudio(
+                    path,
+                    before_options="-nostdin",
+                    options="-vn",
+                )
             except Exception as exc:  # noqa: BLE001
                 logger.exception("FFmpeg source failed for %s: %s", path, exc)
                 self.queue.clear_now_playing()
