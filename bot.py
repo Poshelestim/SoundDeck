@@ -1,2 +1,605 @@
-result = 2 + 2
-print(result)
+"""Discord voice bot: join/leave + FFmpeg playback of the shared queue.
+RU: Discord voice-бот: join/leave + воспроизведение общей очереди через FFmpeg.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import threading
+from typing import Any
+
+import discord
+
+from queue_service import QueueService
+from sound_manager import SoundManager
+
+logger = logging.getLogger("sounddeck.bot")
+
+
+class DiscordBotService:
+    """Runs discord.py on a dedicated asyncio loop (thread) and exposes sync helpers for Flask.
+    RU: Запускает discord.py на отдельном asyncio-цикле (поток) и даёт sync-хелперы для Flask.
+
+    Construction is side-effect free: no gateway thread, no event-loop binding.
+    Call start() only from the real process entrypoint.
+    RU: Конструктор без побочных эффектов: без gateway-потока и привязки event loop.
+    Вызывайте start() только из реальной точки входа процесса.
+    """
+
+    def __init__(self, queue: QueueService, sounds: SoundManager) -> None:
+        """Wire queue/sounds and read Discord env; do not start the gateway yet.
+        RU: Связывает очередь/библиотеку и читает env Discord; gateway ещё не стартует.
+        """
+        self.queue = queue
+        self.sounds = sounds
+        self.token = (os.getenv("DISCORD_TOKEN") or "").strip()
+        self.default_guild_id = _optional_int(os.getenv("DISCORD_GUILD_ID"))
+        self.default_channel_id = _optional_int(os.getenv("DISCORD_VOICE_CHANNEL_ID"))
+
+        self._intents = discord.Intents.default()
+        self._intents.guilds = True
+        self._intents.voice_states = True
+        # Lazy: creating Client at import/init can bind an asyncio loop and break tests.
+        # RU: Лениво: создание Client при import/init может привязать loop и сломать тесты.
+        self.client: discord.Client | None = None
+
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._ready = threading.Event()
+        self._voice: discord.VoiceClient | None = None
+        self._guild_id: int | None = None
+        self._channel_id: int | None = None
+        self._play_lock: asyncio.Lock | None = None
+        self._play_lock_loop: asyncio.AbstractEventLoop | None = None
+        self._skip_requested = False
+        self._stop_requested = False
+        # Hold auto-advance while delete waits for FFmpeg/after cleanup.
+        # RU: Блокирует авто-продвижение, пока delete ждёт очистку FFmpeg/after.
+        self._hold_advance = False
+        # Remember a queue wake missed while Stop kept _pump_queue gated.
+        # RU: Запоминает пробуждение очереди, пропущенное пока Stop блокировал _pump_queue.
+        self._wake_after_stop = False
+        self._playback_done: asyncio.Event | None = None
+        self._error: str | None = None
+
+        self.queue.add_listener(self._on_queue_change)
+
+    @property
+    def enabled(self) -> bool:
+        """True when DISCORD_TOKEN is present.
+        RU: True, если задан DISCORD_TOKEN.
+        """
+        return bool(self.token)
+
+    def _ensure_client(self) -> discord.Client:
+        """Lazily construct the discord.Client and register events.
+        RU: Лениво создаёт discord.Client и регистрирует события.
+        """
+        if self.client is None:
+            self.client = discord.Client(intents=self._intents)
+            self._register_events(self.client)
+        return self.client
+
+    def _register_events(self, client: discord.Client) -> None:
+        """Attach on_ready / on_disconnect handlers to the client.
+        RU: Вешает обработчики on_ready / on_disconnect на клиент.
+        """
+
+        @client.event
+        async def on_ready() -> None:
+            """Mark the bot ready when the Discord gateway connects.
+            RU: Помечает бота готовым при подключении к Discord gateway.
+            """
+            logger.info("Discord bot ready as %s", client.user)
+            self._ready.set()
+
+        @client.event
+        async def on_disconnect() -> None:
+            """Log Discord gateway disconnects.
+            RU: Логирует отключения Discord gateway.
+            """
+            logger.warning("Discord gateway disconnected")
+
+    def _ensure_play_lock(self) -> asyncio.Lock:
+        """Create the play lock on the currently running loop (never at __init__).
+        RU: Создаёт lock воспроизведения на текущем loop (никогда в __init__).
+        """
+        loop = asyncio.get_running_loop()
+        if self._play_lock is None or self._play_lock_loop is not loop:
+            self._play_lock = asyncio.Lock()
+            self._play_lock_loop = loop
+        return self._play_lock
+
+    def start(self) -> None:
+        """Start the Discord gateway thread when a token is configured.
+        RU: Запускает поток Discord gateway, если токен задан.
+        """
+        if not self.enabled:
+            logger.warning("DISCORD_TOKEN not set — Discord bot disabled")
+            return
+        if self._thread and self._thread.is_alive():
+            return
+
+        client = self._ensure_client()
+
+        def runner() -> None:
+            """Run the discord.py client on a private event loop.
+            RU: Запускает клиент discord.py на собственном event loop.
+            """
+            self._loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(self._loop)
+            try:
+                self._loop.run_until_complete(client.start(self.token))
+            except Exception as exc:  # noqa: BLE001
+                self._error = str(exc)
+                logger.exception("Discord bot failed: %s", exc)
+            finally:
+                self._ready.clear()
+
+        self._thread = threading.Thread(target=runner, name="discord-bot", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Leave voice and close the Discord client from another thread.
+        RU: Выходит из voice и закрывает Discord-клиент из другого потока.
+        """
+        if not self._loop or not self.enabled:
+            return
+
+        async def _close() -> None:
+            """Async shutdown: leave VC then close the client.
+            RU: Асинхронное завершение: leave VC, затем закрытие клиента.
+            """
+            await self._leave()
+            if self.client is not None:
+                await self.client.close()
+
+        try:
+            fut = asyncio.run_coroutine_threadsafe(_close(), self._loop)
+            fut.result(timeout=10)
+        except Exception:  # noqa: BLE001
+            logger.exception("Error while stopping Discord bot")
+
+    def _run(self, coro, timeout: float = 30.0):
+        """Run a coroutine on the bot loop and wait for the result.
+        RU: Выполняет корутину на loop бота и ждёт результат.
+        """
+        if not self.enabled:
+            coro.close()
+            raise RuntimeError("Discord bot disabled (missing DISCORD_TOKEN)")
+        if not self._loop:
+            coro.close()
+            raise RuntimeError("Discord bot is not running")
+        if not self._ready.wait(timeout=15):
+            coro.close()
+            raise RuntimeError(self._error or "Discord bot is not ready yet")
+        future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        return future.result(timeout=timeout)
+
+    def _on_queue_change(self) -> None:
+        """Kick playback when the queue changes and the bot is idle in VC.
+        RU: Запускает воспроизведение при изменении очереди, если бот в VC и простаивает.
+
+        While Stop/hold gates the pump, remember the wake so enqueue is not lost.
+        RU: Пока Stop/hold блокирует pump, запоминаем wake, чтобы enqueue не потерялся.
+        """
+        if not self.enabled or not self._loop or not self._ready.is_set():
+            return
+        if self._stop_requested:
+            self._wake_after_stop = True
+            return
+        if self._hold_advance:
+            # Delete/release holds advance; remember wake for post-unlink nudge.
+            # RU: Delete/release держит advance; запоминаем wake для nudge после unlink.
+            self._wake_after_stop = True
+            return
+        if self._voice and self._voice.is_connected() and not self._voice.is_playing():
+            asyncio.run_coroutine_threadsafe(self._pump_queue(), self._loop)
+
+    def status(self) -> dict[str, Any]:
+        """Build a JSON-friendly Discord status snapshot for the UI/API.
+        RU: Собирает JSON-снимок статуса Discord для UI/API.
+        """
+        connected = bool(self._voice and self._voice.is_connected())
+        playing = bool(self._voice and self._voice.is_playing())
+        paused = bool(self._voice and self._voice.is_paused())
+        guild_name = None
+        channel_name = None
+        if connected and self._voice and self._voice.channel:
+            channel_name = self._voice.channel.name
+            if self._voice.channel.guild:
+                guild_name = self._voice.channel.guild.name
+        bot_user = None
+        if self.client is not None and self.client.user is not None:
+            bot_user = str(self.client.user)
+        return {
+            "enabled": self.enabled,
+            "ready": self._ready.is_set(),
+            "error": self._error,
+            "connected": connected,
+            "playing": playing,
+            "paused": paused,
+            "guildId": str(self._guild_id) if self._guild_id else None,
+            "channelId": str(self._channel_id) if self._channel_id else None,
+            "guildName": guild_name,
+            "channelName": channel_name,
+            "defaults": {
+                "guildId": str(self.default_guild_id) if self.default_guild_id else None,
+                "channelId": str(self.default_channel_id) if self.default_channel_id else None,
+            },
+            "botUser": bot_user,
+        }
+
+    def list_guilds(self) -> list[dict[str, Any]]:
+        """List guilds and their voice channels visible to the bot.
+        RU: Список серверов и их голосовых каналов, видимых боту.
+        """
+        if not self.enabled or not self._ready.is_set() or self.client is None:
+            return []
+
+        async def _list() -> list[dict[str, Any]]:
+            """Collect guild/channel metadata on the bot loop.
+            RU: Собирает метаданные guild/channel на loop бота.
+            """
+            assert self.client is not None
+            result = []
+            for guild in self.client.guilds:
+                channels = [
+                    {"id": str(ch.id), "name": ch.name}
+                    for ch in guild.voice_channels
+                ]
+                result.append(
+                    {
+                        "id": str(guild.id),
+                        "name": guild.name,
+                        "channels": channels,
+                    }
+                )
+            return result
+
+        return self._run(_list())
+
+    def join(self, guild_id: int | None = None, channel_id: int | None = None) -> dict[str, Any]:
+        """Join a voice channel (args or DISCORD_* defaults) and pump the queue.
+        RU: Входит в голосовой канал (аргументы или DISCORD_* по умолчанию) и качает очередь.
+        """
+        guild_id = guild_id or self.default_guild_id
+        channel_id = channel_id or self.default_channel_id
+        if guild_id is None or channel_id is None:
+            raise RuntimeError("guild_id and channel_id are required (or set DISCORD_* defaults)")
+        return self._run(self._join(guild_id, channel_id))
+
+    def leave(self) -> dict[str, Any]:
+        """Leave voice and clear queue/playback state.
+        RU: Выходит из voice и очищает очередь/состояние воспроизведения.
+        """
+        if not self.enabled or not self._loop:
+            return self.status()
+        return self._run(self._leave())
+
+    def skip(self) -> dict[str, Any]:
+        """Skip the current track (or advance if nothing is playing).
+        RU: Пропускает текущий трек (или продвигает очередь, если ничего не играет).
+        """
+        return self._run(self._skip())
+
+    def stop_playback(self) -> dict[str, Any]:
+        """Stop playback and clear the queue.
+        RU: Останавливает воспроизведение и очищает очередь.
+        """
+        return self._run(self._stop())
+
+    def release_current_for_delete(self, track_id: str) -> dict[str, Any]:
+        """Remove track from queue; stop voice only if still current; wait for after; no advance.
+        RU: Убирает трек из очереди; stop voice только если ещё текущий; ждёт after; без продвижения.
+
+        Used by DELETE so unlink runs only after the player releases the file, and so the
+        same trackId cannot be pumped again before the file is gone. Stale deletes must not
+        stop a already-advanced next track. When the deleted id is (or was) current, hold stays
+        set until nudge_playback() so unlink cannot race a re-pump of the same file.
+        RU: Для DELETE: unlink только после отпускания файла плеером; тот же trackId
+        не попадёт в pump до удаления. Устаревший delete не должен стопать уже следующий трек.
+        Если удаляемый id текущий — hold держится до nudge_playback(), чтобы unlink не
+        гонялся с повторным pump того же файла.
+        """
+        if not self.enabled or not self._loop:
+            self.queue.remove_track(track_id)
+            return self.status()
+        return self._run(self._release_current_for_delete(track_id))
+
+    def nudge_playback(self) -> None:
+        """Clear delete hold (if any) and schedule a queue pump when connected and idle.
+        RU: Снимает delete-hold (если был) и планирует pump очереди при подключении и простое.
+        """
+        # Unlink window is over (or delete finished); always drop hold before gating checks.
+        # RU: Окно unlink закончилось (или delete завершён); всегда снимаем hold до проверок gate.
+        self._hold_advance = False
+        if not self.enabled or not self._loop or not self._ready.is_set():
+            return
+        if self._stop_requested:
+            # Nudge during stop gate: remember so a later clear can still start pending items.
+            # RU: Nudge во время stop-gate: запоминаем, чтобы позже всё равно стартовали pending.
+            self._wake_after_stop = True
+            return
+        if not self._voice or not self._voice.is_connected():
+            return
+        if self._voice.is_playing() or self._voice.is_paused():
+            return
+        self._wake_after_stop = False
+        asyncio.run_coroutine_threadsafe(self._pump_queue(), self._loop)
+
+    async def _join(self, guild_id: int, channel_id: int) -> dict[str, Any]:
+        """Connect or move to the target voice channel, then pump the queue.
+        RU: Подключается или переходит в целевой voice-канал, затем качает очередь.
+        """
+        client = self._ensure_client()
+        channel = client.get_channel(channel_id)
+        if channel is None:
+            try:
+                channel = await client.fetch_channel(channel_id)
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(f"Voice channel not found: {exc}") from exc
+        if not isinstance(channel, discord.VoiceChannel):
+            raise RuntimeError("Target is not a voice channel")
+        if channel.guild.id != guild_id:
+            raise RuntimeError("channel_id does not belong to guild_id")
+
+        self._stop_requested = False
+        if self._voice and self._voice.is_connected():
+            if self._voice.channel and self._voice.channel.id == channel_id:
+                self._guild_id = guild_id
+                self._channel_id = channel_id
+                await self._pump_queue()
+                return self.status()
+            await self._voice.move_to(channel)
+        else:
+            self._voice = await channel.connect()
+
+        self._guild_id = guild_id
+        self._channel_id = channel_id
+        await self._pump_queue()
+        return self.status()
+
+    async def _leave(self) -> dict[str, Any]:
+        """Disconnect from voice and wipe queue + now-playing.
+        RU: Отключается от voice и очищает очередь + now-playing.
+        """
+        self._stop_requested = True
+        self.queue.clear(clear_now_playing=True)
+        if self._voice and self._voice.is_connected():
+            if self._voice.is_playing() or self._voice.is_paused():
+                self._voice.stop()
+            await self._voice.disconnect()
+        self._voice = None
+        self._guild_id = None
+        self._channel_id = None
+        return self.status()
+
+    def _arm_playback_done(self) -> asyncio.Event:
+        """Create a fresh event signaled when after/_after_track finishes cleanup.
+        RU: Создаёт новый event, сигнализируемый когда after/_after_track завершит очистку.
+        """
+        event = asyncio.Event()
+        self._playback_done = event
+        return event
+
+    def _signal_playback_done(self) -> None:
+        """Mark the current playback-done wait as finished.
+        RU: Помечает текущее ожидание завершения playback как оконченное.
+        """
+        event = self._playback_done
+        if event is not None and not event.is_set():
+            event.set()
+
+    async def _wait_playback_done(
+        self, event: asyncio.Event, timeout: float = 10.0
+    ) -> None:
+        """Await FFmpeg/after cleanup (or timeout so deletes cannot hang forever).
+        RU: Ждёт очистку FFmpeg/after (или таймаут, чтобы delete не завис навсегда).
+        """
+        try:
+            await asyncio.wait_for(event.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            logger.warning("Timed out waiting for Discord playback cleanup")
+        finally:
+            if self._playback_done is event:
+                self._playback_done = None
+
+    async def _skip(self) -> dict[str, Any]:
+        """Request skip: stop current audio or pump next if idle.
+        RU: Запрос skip: останавливает текущее аудио или качает следующее, если простаивает.
+        """
+        self._skip_requested = True
+        if self._voice and (self._voice.is_playing() or self._voice.is_paused()):
+            self._voice.stop()
+        else:
+            await self._pump_queue()
+        return self.status()
+
+    async def _release_current_for_delete(self, track_id: str) -> dict[str, Any]:
+        """Drop trackId from queue/nowPlaying; stop voice only if still current; wait for after.
+        RU: Убирает trackId из очереди/nowPlaying; stop voice только если ещё текущий; ждёт after.
+
+        Hold advance before any mutation so a concurrent after cannot promote the next item,
+        then stop only when nowPlaying still matches trackId (stale delete must not kill the next track).
+        If this id is current, leave hold set until nudge_playback() so unlink cannot race a re-pump.
+        Stale deletes clear hold immediately so the already-advanced next track can finish normally.
+        RU: Hold advance до мутаций, чтобы concurrent after не продвинул очередь; stop только если
+        nowPlaying всё ещё этот trackId (устаревший delete не должен убивать следующий трек).
+        Если id текущий — hold остаётся до nudge_playback(), чтобы unlink не гонялся с re-pump.
+        Устаревший delete сразу снимает hold, чтобы уже продвинутый следующий трек мог завершиться.
+        """
+        # Gate first: block _after_track / _on_queue_change advance during the race window.
+        # RU: Сначала gate: блокируем продвижение _after_track / _on_queue_change в окне гонки.
+        self._hold_advance = True
+        hold_for_unlink = False
+        try:
+            now = self.queue.snapshot().get("nowPlaying")
+            is_current = bool(now and now.get("trackId") == track_id)
+            playing = bool(
+                self._voice
+                and self._voice.is_connected()
+                and (self._voice.is_playing() or self._voice.is_paused())
+            )
+
+            # Remove before stop so after cannot re-open the same file via double-pump.
+            # RU: Удаляем до stop, чтобы after не открыл тот же файл через double-pump.
+            self.queue.remove_track(track_id)
+
+            if is_current and playing:
+                done = self._arm_playback_done()
+                self._voice.stop()
+                await self._wait_playback_done(done)
+            elif is_current:
+                # Idle current (between pop and play / after not yet cleared): wait if after is in flight.
+                # RU: Idle current (между pop и play / after ещё не очистил): ждём, если after в полёте.
+                done = self._playback_done
+                if done is not None and not done.is_set():
+                    await self._wait_playback_done(done)
+
+            # Keep hold through Flask unlink only when we actually released the current id.
+            # RU: Держим hold через Flask unlink только если реально отпустили текущий id.
+            hold_for_unlink = is_current
+        finally:
+            if not hold_for_unlink:
+                self._hold_advance = False
+            # Belt-and-suspenders if after never ran (mocks / odd clients).
+            # RU: На всякий случай, если after не вызвали (моки / странные клиенты).
+            now = self.queue.snapshot().get("nowPlaying")
+            if now and now.get("trackId") == track_id:
+                self.queue.clear_now_playing()
+            self._signal_playback_done()
+        return self.status()
+
+    async def _stop(self) -> dict[str, Any]:
+        """Stop audio, clear queue, and prevent auto-advance.
+        RU: Останавливает аудио, очищает очередь и запрещает авто-продвижение.
+        """
+        self._stop_requested = True
+        self._wake_after_stop = False
+        self.queue.clear(clear_now_playing=True)
+        if self._voice and (self._voice.is_playing() or self._voice.is_paused()):
+            self._voice.stop()
+            # `_after_track` clears `_stop_requested` and may wake a later enqueue.
+            # RU: `_after_track` сбросит `_stop_requested` и может разбудить поздний enqueue.
+        else:
+            self._stop_requested = False
+        self.queue.clear_now_playing()
+        return self.status()
+
+    async def _pump_queue(self) -> None:
+        """If connected and idle, pop the next queue item and play via FFmpeg.
+        RU: Если подключены и простаиваем — берём следующий элемент и играем через FFmpeg.
+        """
+        async with self._ensure_play_lock():
+            if self._stop_requested:
+                # Enqueue during Stop: remember to pump once stop clears.
+                # RU: Enqueue во время Stop: запомнить pump, когда stop снимется.
+                self._wake_after_stop = True
+                return
+            if self._hold_advance:
+                # Hold during delete/release: defer wake for post-unlink nudge.
+                # RU: Hold во время delete/release: откладываем wake для nudge после unlink.
+                self._wake_after_stop = True
+                return
+            if not self._voice or not self._voice.is_connected():
+                return
+            if self._voice.is_playing() or self._voice.is_paused():
+                return
+
+            item = self.queue.pop_next()
+            if item is None:
+                self.queue.clear_now_playing()
+                return
+
+            # Re-check gates after pop: delete hold may have landed mid-pump on another task.
+            # RU: Повторно проверяем gate после pop: delete-hold мог встать mid-pump на другой задаче.
+            if self._hold_advance or self._stop_requested:
+                self.queue.clear_now_playing()
+                self._wake_after_stop = True
+                return
+
+            path = item.get("path")
+            if not path or not os.path.exists(path):
+                logger.error("Missing audio file for queue item: %s", item)
+                self.queue.clear_now_playing()
+                asyncio.get_running_loop().create_task(self._pump_queue())
+                return
+
+            try:
+                source = discord.FFmpegPCMAudio(path)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("FFmpeg source failed for %s: %s", path, exc)
+                self.queue.clear_now_playing()
+                asyncio.get_running_loop().create_task(self._pump_queue())
+                return
+
+            if self._hold_advance or self._stop_requested:
+                # File opened but delete/stop won the race — do not start playback.
+                # RU: Файл открыт, но delete/stop выиграл гонку — не стартуем playback.
+                self.queue.clear_now_playing()
+                self._wake_after_stop = True
+                return
+
+            def after_play(error: Exception | None) -> None:
+                """discord.py after-callback: schedule post-track advance on the bot loop.
+                RU: after-колбэк discord.py: планирует продвижение очереди на loop бота.
+                """
+                if error:
+                    logger.error("Playback error: %s", error)
+                if self._loop:
+                    asyncio.run_coroutine_threadsafe(self._after_track(), self._loop)
+
+            self._skip_requested = False
+            self._voice.play(source, after=after_play)
+            logger.info("Playing %s", item.get("title") or path)
+
+    async def _after_track(self) -> None:
+        """After a track ends or is skipped, optionally pump the next item.
+        RU: После конца или skip трека при необходимости качает следующий элемент.
+        """
+        try:
+            self.queue.clear_now_playing()
+            if self._hold_advance:
+                # Delete/release path waits here; caller unlinks then nudges playback.
+                # RU: Путь delete/release ждёт здесь; вызывающий делает unlink и nudge.
+                self._skip_requested = False
+                if self._stop_requested:
+                    # Stop completed under delete hold — clear sticky gate; defer pump until hold lifts.
+                    # RU: Stop завершился под delete-hold — снимаем залипший gate; pump после снятия hold.
+                    self._stop_requested = False
+                    self._wake_after_stop = self._wake_after_stop or self.queue.has_pending()
+                return
+            if self._stop_requested:
+                self._stop_requested = False
+                # Stop→enqueue race: pump if a wake was recorded or items remain.
+                # RU: Гонка Stop→enqueue: качаем, если был wake или остались элементы.
+                wake = self._wake_after_stop or self.queue.has_pending()
+                self._wake_after_stop = False
+                if wake:
+                    await self._pump_queue()
+                return
+            # Whether skip or natural end — advance.
+            # RU: И при skip, и при естественном конце — продвигаем очередь.
+            self._skip_requested = False
+            await self._pump_queue()
+        finally:
+            self._signal_playback_done()
+
+
+def _optional_int(value: str | None) -> int | None:
+    """Parse an optional integer env value; blank/invalid become None (warn).
+    RU: Парсит необязательное целое из env; пустое/некорректное → None (с предупреждением).
+    """
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        logger.warning(
+            "Ignoring invalid Discord integer env value %r (treating as unset)",
+            value,
+        )
+        return None

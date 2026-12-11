@@ -1,0 +1,766 @@
+"""Flask API tests via test client (no Discord token).
+RU: Тесты Flask API через test client (без Discord-токена).
+"""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from tests.helpers import make_wav_bytes
+
+
+def _upload(client, filename: str = "tone.wav", nickname: str | None = "Tone", tags: str = ""):
+    """POST a multipart track upload to /api/tracks.
+    RU: POST multipart-загрузки трека на /api/tracks.
+    """
+    data = {
+        "file": (io.BytesIO(make_wav_bytes()), filename),
+    }
+    if nickname is not None:
+        data["nickname"] = nickname
+    if tags:
+        data["tags"] = tags
+    return client.post(
+        "/api/tracks",
+        data=data,
+        content_type="multipart/form-data",
+    )
+
+
+def test_index_ok(flask_client):
+    """Index page loads and uses askText modal instead of window.prompt.
+    RU: Главная страница открывается и использует модал askText вместо window.prompt.
+    """
+    res = flask_client.get("/")
+    assert res.status_code == 200
+    assert b"SoundDeck" in res.data
+    # Rename/Tags must use in-page askText modal — window.prompt is often blocked.
+    # RU: Rename/Tags должны использовать askText — window.prompt часто блокируется.
+    html = res.data.decode("utf-8")
+    assert "function askText" in html
+    assert 'id="text-modal"' in html
+    assert 'prompt("Новый никнейм"' not in html
+    assert 'prompt("Теги через запятую"' not in html
+
+
+def test_tracks_crud_and_media(flask_client):
+    """Exercise track create/list/media/rename/tags/delete via the HTTP API.
+    RU: Проверяет create/list/media/rename/tags/delete треков через HTTP API.
+    """
+    empty = flask_client.get("/api/tracks")
+    assert empty.status_code == 200
+    assert empty.get_json()["tracks"] == []
+
+    created = _upload(flask_client, nickname="Alpha", tags="one, two")
+    assert created.status_code == 201
+    body = created.get_json()
+    assert body["ok"] is True
+    track = body["track"]
+    assert track["nickname"] == "Alpha"
+    assert track["tags"] == ["one", "two"]
+    track_id = track["id"]
+
+    listed = flask_client.get("/api/tracks").get_json()["tracks"]
+    assert len(listed) == 1
+
+    media = flask_client.get(track["url"])
+    assert media.status_code == 200
+    assert len(media.data) > 0
+    media.close()
+
+    renamed = flask_client.patch(
+        f"/api/tracks/{track_id}",
+        json={"nickname": "Beta"},
+    )
+    assert renamed.status_code == 200
+    assert renamed.get_json()["track"]["nickname"] == "Beta"
+    assert renamed.get_json()["track"]["id"] == track_id
+    assert renamed.get_json()["track"]["filename"] == track["filename"]
+    assert renamed.get_json()["track"]["tags"] == ["one", "two"]
+
+    tagged = flask_client.patch(
+        f"/api/tracks/{track_id}",
+        json={"tags": ["sfx", "meme"]},
+    )
+    assert tagged.status_code == 200
+    assert tagged.get_json()["track"]["tags"] == ["sfx", "meme"]
+    assert tagged.get_json()["track"]["nickname"] == "Beta"
+
+    both = flask_client.patch(
+        f"/api/tracks/{track_id}",
+        json={"nickname": "Gamma", "tags": "intro, outro"},
+    )
+    assert both.status_code == 200
+    assert both.get_json()["track"]["nickname"] == "Gamma"
+    assert both.get_json()["track"]["tags"] == ["intro", "outro"]
+
+    cleared = flask_client.patch(
+        f"/api/tracks/{track_id}",
+        json={"tags": []},
+    )
+    assert cleared.status_code == 200
+    assert cleared.get_json()["track"]["tags"] == []
+
+    missing_fields = flask_client.patch(f"/api/tracks/{track_id}", json={})
+    assert missing_fields.status_code == 400
+
+    deleted = flask_client.delete(f"/api/tracks/{track_id}")
+    assert deleted.status_code == 200
+    assert flask_client.get("/api/tracks").get_json()["tracks"] == []
+
+
+def test_upload_and_update_tags(flask_client):
+    """Upload with comma tags and PATCH normalized tag lists.
+    RU: Загрузка с тегами через запятую и PATCH нормализованных списков тегов.
+    """
+    created = _upload(flask_client, nickname="Tagged", tags=" a , b,,c ")
+    assert created.status_code == 201
+    track = created.get_json()["track"]
+    assert track["tags"] == ["a", "b", "c"]
+
+    updated = flask_client.patch(
+        f"/api/tracks/{track['id']}",
+        json={"tags": ["x", " y ", "", "z"]},
+    )
+    assert updated.status_code == 200
+    assert updated.get_json()["track"]["tags"] == ["x", "y", "z"]
+
+    listed = flask_client.get("/api/tracks").get_json()["tracks"]
+    assert listed[0]["tags"] == ["x", "y", "z"]
+
+
+def test_queue_endpoints(flask_client):
+    """Cover enqueue/list/remove/clear queue HTTP endpoints.
+    RU: Покрывает HTTP-эндпоинты enqueue/list/remove/clear очереди.
+    """
+    track = _upload(flask_client).get_json()["track"]
+
+    missing = flask_client.post("/api/queue", json={})
+    assert missing.status_code == 400
+
+    enq = flask_client.post("/api/queue", json={"trackId": track["id"]})
+    assert enq.status_code == 201
+    item_id = enq.get_json()["item"]["itemId"]
+    assert len(enq.get_json()["queue"]) == 1
+
+    q = flask_client.get("/api/queue").get_json()
+    assert q["nowPlaying"] is None
+    assert q["queue"][0]["itemId"] == item_id
+
+    removed = flask_client.delete(f"/api/queue/{item_id}")
+    assert removed.status_code == 200
+    assert removed.get_json()["queue"] == []
+
+    flask_client.post("/api/queue", json={"trackId": track["id"]})
+    cleared = flask_client.post("/api/queue/clear")
+    assert cleared.status_code == 200
+    assert cleared.get_json()["queue"] == []
+
+
+def test_delete_track_removes_from_queue(flask_client):
+    """Deleting a library track also removes it from the play queue.
+    RU: Удаление трека библиотеки также убирает его из очереди воспроизведения.
+    """
+    track = _upload(flask_client).get_json()["track"]
+    flask_client.post("/api/queue", json={"trackId": track["id"]})
+    flask_client.delete(f"/api/tracks/{track['id']}")
+    assert flask_client.get("/api/queue").get_json()["queue"] == []
+
+
+def test_delete_non_current_track_does_not_release(flask_client, monkeypatch):
+    """Deleting a non-current track must not abort unrelated Discord playback.
+    RU: Удаление не-текущего трека не должно прерывать чужое воспроизведение Discord.
+    """
+    import app as app_module
+
+    current = _upload(flask_client, nickname="Current").get_json()["track"]
+    other = _upload(flask_client, nickname="Other").get_json()["track"]
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": current["id"],
+            "title": current["nickname"],
+            "filename": current["filename"],
+            "path": current["path"],
+        }
+    )
+    release = MagicMock(return_value={"ok": True})
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", release)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", MagicMock())
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={
+                "connected": True,
+                "playing": True,
+                "paused": False,
+            }
+        ),
+    )
+
+    res = flask_client.delete(f"/api/tracks/{other['id']}")
+    assert res.status_code == 200
+    assert release.call_count == 0
+    assert app_module.queue.snapshot()["nowPlaying"]["trackId"] == current["id"]
+
+
+def test_delete_current_playing_track_releases(flask_client, monkeypatch):
+    """Deleting the currently playing track should call release_current_for_delete.
+    RU: Удаление текущего играющего трека должно вызывать release_current_for_delete.
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="Playing").get_json()["track"]
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": track["id"],
+            "title": track["nickname"],
+            "filename": track["filename"],
+            "path": track["path"],
+        }
+    )
+
+    def _release(track_id: str):
+        """Simulate release clearing nowPlaying for the deleted id.
+        RU: Симулирует release, сбрасывающий nowPlaying для удаляемого id.
+        """
+        app_module.queue.remove_track(track_id)
+        return {"ok": True}
+
+    release = MagicMock(side_effect=_release)
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", release)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", MagicMock())
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={
+                "connected": True,
+                "playing": True,
+                "paused": False,
+            }
+        ),
+    )
+
+    res = flask_client.delete(f"/api/tracks/{track['id']}")
+    assert res.status_code == 200
+    assert release.call_count == 1
+    assert release.call_args.args[0] == track["id"]
+    assert app_module.queue.snapshot()["nowPlaying"] is None
+
+
+def test_delete_current_paused_track_releases(flask_client, monkeypatch):
+    """Deleting the current paused track should also call release_current_for_delete.
+    RU: Удаление текущего трека на паузе тоже должно вызвать release_current_for_delete.
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="Paused").get_json()["track"]
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": track["id"],
+            "title": track["nickname"],
+            "filename": track["filename"],
+            "path": track["path"],
+        }
+    )
+
+    def _release(track_id: str):
+        """Simulate release clearing nowPlaying for a paused current track.
+        RU: Симулирует release, сбрасывающий nowPlaying для текущего трека на паузе.
+        """
+        app_module.queue.remove_track(track_id)
+        return {"ok": True}
+
+    release = MagicMock(side_effect=_release)
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", release)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", MagicMock())
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={
+                "connected": True,
+                "playing": False,
+                "paused": True,
+            }
+        ),
+    )
+
+    res = flask_client.delete(f"/api/tracks/{track['id']}")
+    assert res.status_code == 200
+    assert release.call_count == 1
+    assert app_module.queue.snapshot()["nowPlaying"] is None
+
+
+def test_delete_unlink_failure_returns_json_error(flask_client, monkeypatch):
+    """Bug 1: API delete returns JSON {"ok": false, "error": ...} on PermissionError (not HTML 500).
+    RU: Баг 1: API delete возвращает JSON {"ok": false, "error": ...} при PermissionError (не HTML 500).
+    """
+    track = _upload(flask_client, nickname="Locked").get_json()["track"]
+    track_id = track["id"]
+
+    def _locked_unlink(self, *args, **kwargs):
+        """Simulate a locked audio file during API delete.
+        RU: Симулирует заблокированный аудиофайл во время API delete.
+        """
+        raise PermissionError("file in use")
+
+    monkeypatch.setattr(Path, "unlink", _locked_unlink)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+
+    res = flask_client.delete(f"/api/tracks/{track_id}")
+    assert res.status_code == 409
+    body = res.get_json()
+    assert body["ok"] is False
+    assert "busy" in body["error"].lower()
+
+    listed = flask_client.get("/api/tracks").get_json()["tracks"]
+    assert any(t["id"] == track_id for t in listed)
+    assert Path(track["path"]).exists()
+
+
+def test_delete_busy_non_current_preserves_queue(flask_client, monkeypatch):
+    """Regression: unlink-before-remove for non-current tracks.
+
+    Why: previously DELETE called queue.remove_track before sounds.delete_track.
+    A busy-file PermissionError (409) left the library row but wiped queue copies,
+    so the UI showed a library track that was no longer queued.
+
+    Checks: two queued copies of T; forced busy unlink → HTTP 409 JSON; both queue
+    rows still present with trackId=T; library still lists T.
+    RU: Регрессия: unlink до remove для не-текущих треков.
+
+    Зачем: раньше DELETE вызывал queue.remove_track до sounds.delete_track.
+    Busy-file PermissionError (409) оставлял строку в library, но сносил копии из
+    queue — в UI трек был в библиотеке, но уже не в очереди.
+
+    Проверяет: две копии T в queue; принудительный busy unlink → HTTP 409 JSON;
+    обе строки queue на месте с trackId=T; library по-прежнему содержит T.
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="Queued").get_json()["track"]
+    flask_client.post("/api/queue", json={"trackId": track["id"]})
+    flask_client.post("/api/queue", json={"trackId": track["id"]})
+    assert len(flask_client.get("/api/queue").get_json()["queue"]) == 2
+
+    def _locked_unlink(self, *args, **kwargs):
+        """Simulate busy unlink for a queued (non-current) track.
+        RU: Симулирует busy unlink для трека в очереди (не текущего).
+        """
+        raise PermissionError("file in use")
+
+    monkeypatch.setattr(Path, "unlink", _locked_unlink)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", MagicMock())
+
+    res = flask_client.delete(f"/api/tracks/{track['id']}")
+    assert res.status_code == 409
+    snap = flask_client.get("/api/queue").get_json()
+    assert len(snap["queue"]) == 2
+    assert all(item["trackId"] == track["id"] for item in snap["queue"])
+
+
+def test_delete_idle_nowplaying_still_releases(flask_client, monkeypatch):
+    """Regression: release any connected current track, not only playing/paused.
+
+    Why: between pop_next and voice.play (or after natural end before after clears
+    nowPlaying) Discord status can be connected with playing=False and paused=False
+    while nowPlaying still points at T. Skipping release raced FFmpeg and skipped
+    the wait-for-after path.
+
+    Checks: nowPlaying=T, status connected+idle; DELETE calls release_current_for_delete
+    once; nowPlaying cleared; HTTP 200.
+    RU: Регрессия: release для любого connected current, не только playing/paused.
+
+    Зачем: между pop_next и voice.play (или после конца трека до очистки nowPlaying в
+    after) Discord может быть connected при playing=False и paused=False, пока
+    nowPlaying ещё указывает на T. Пропуск release гонялся с FFmpeg и миновал wait-for-after.
+
+    Проверяет: nowPlaying=T, status connected+idle; DELETE один раз вызывает
+    release_current_for_delete; nowPlaying сброшен; HTTP 200.
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="IdleNP").get_json()["track"]
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": track["id"],
+            "title": track["nickname"],
+            "filename": track["filename"],
+            "path": track["path"],
+        }
+    )
+
+    def _release(track_id: str):
+        """Simulate release for an idle current track.
+        RU: Симулирует release для idle текущего трека.
+        """
+        app_module.queue.remove_track(track_id)
+        return {"ok": True}
+
+    release = MagicMock(side_effect=_release)
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", release)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", MagicMock())
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={
+                "connected": True,
+                "playing": False,
+                "paused": False,
+            }
+        ),
+    )
+
+    res = flask_client.delete(f"/api/tracks/{track['id']}")
+    assert res.status_code == 200
+    assert release.call_count == 1
+    assert app_module.queue.snapshot()["nowPlaying"] is None
+
+
+def test_delete_keeps_hold_during_unlink_then_nudge_clears(flask_client, monkeypatch):
+    """Regression: delete-hold spans unlink; nudge_playback clears it afterward.
+
+    Why: if _hold_advance dropped at the end of release, a concurrent enqueue could
+    re-open the same file while Flask was still unlinking → Windows 409 / play-under-delete.
+    Hold must stay True through sounds.delete_track and only clear in the finally nudge.
+
+    Checks: during delete_track, bot._hold_advance is True; after DELETE returns,
+    nudge has cleared hold to False; HTTP 200.
+    RU: Регрессия: delete-hold перекрывает unlink; nudge_playback снимает его после.
+
+    Зачем: если _hold_advance сбрасывался в конце release, concurrent enqueue мог снова
+    открыть тот же файл, пока Flask ещё делал unlink → Windows 409 / play-under-delete.
+    Hold должен оставаться True через sounds.delete_track и сниматься только в finally-nudge.
+
+    Проверяет: во время delete_track bot._hold_advance == True; после DELETE nudge
+    снял hold в False; HTTP 200.
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="HoldWin").get_json()["track"]
+    track_id = track["id"]
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": track_id,
+            "title": track["nickname"],
+            "filename": track["filename"],
+            "path": track["path"],
+        }
+    )
+
+    hold_during_unlink: list[bool] = []
+    real_delete = app_module.sounds.delete_track
+
+    def _release(tid: str):
+        """Simulate successful current release that leaves hold set for unlink.
+        RU: Симулирует успешный release текущего с hold до unlink.
+        """
+        app_module.bot._hold_advance = True
+        app_module.queue.remove_track(tid)
+        return {"connected": True, "playing": False, "paused": False}
+
+    def _delete(tid: str):
+        """Capture hold flag at the moment unlink/delete runs.
+        RU: Фиксирует hold в момент unlink/delete.
+        """
+        hold_during_unlink.append(app_module.bot._hold_advance)
+        return real_delete(tid)
+
+    def _nudge():
+        """Clear hold the same way real nudge_playback does after unlink.
+        RU: Снимает hold так же, как реальный nudge_playback после unlink.
+        """
+        app_module.bot._hold_advance = False
+
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={"connected": True, "playing": True, "paused": False}
+        ),
+    )
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", _release)
+    monkeypatch.setattr(app_module.sounds, "delete_track", _delete)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", _nudge)
+
+    res = flask_client.delete(f"/api/tracks/{track_id}")
+    assert res.status_code == 200
+    assert hold_during_unlink == [True]
+    assert app_module.bot._hold_advance is False
+
+
+def test_delete_release_failure_fails_closed_no_unlink(flask_client, monkeypatch):
+    """Release failure must return 503 and keep the library file (no unlink).
+    RU: Ошибка release должна вернуть 503 и сохранить файл библиотеки (без unlink).
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="Stuck").get_json()["track"]
+    track_id = track["id"]
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": track_id,
+            "title": track["nickname"],
+            "filename": track["filename"],
+            "path": track["path"],
+        }
+    )
+
+    def _release(_track_id: str):
+        """Simulate Discord release raising before FFmpeg releases the file.
+        RU: Симулирует падение Discord release до отпускания файла FFmpeg.
+        """
+        raise RuntimeError("voice client hung")
+
+    nudge = MagicMock()
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={"connected": True, "playing": True, "paused": False}
+        ),
+    )
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", _release)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", nudge)
+
+    res = flask_client.delete(f"/api/tracks/{track_id}")
+    assert res.status_code == 503
+    body = res.get_json()
+    assert body["ok"] is False
+    assert "release" in body["error"].lower()
+    nudge.assert_not_called()
+
+    listed = flask_client.get("/api/tracks").get_json()["tracks"]
+    assert any(t["id"] == track_id for t in listed)
+    assert Path(track["path"]).exists()
+    # nowPlaying left for the client to retry after a successful release later.
+    # RU: nowPlaying остаётся — клиент может повторить после успешного release.
+    assert app_module.queue.snapshot()["nowPlaying"]["trackId"] == track_id
+
+
+def test_delete_nudge_after_release_even_if_unlink_busy(flask_client, monkeypatch):
+    """After successful release, nudge must run even when unlink returns 409.
+    RU: После успешного release nudge должен вызваться даже если unlink вернул 409.
+
+    Prevents remaining queue items from staying idle after playback was stopped.
+    RU: Не даёт оставшимся элементам очереди зависнуть после остановки playback.
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="Busy").get_json()["track"]
+    track_id = track["id"]
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": track_id,
+            "title": track["nickname"],
+            "filename": track["filename"],
+            "path": track["path"],
+        }
+    )
+
+    order: list[str] = []
+
+    def _release(tid: str):
+        """Record release and clear queue/nowPlaying for the deleted id.
+        RU: Фиксирует release и очищает очередь/nowPlaying для удаляемого id.
+        """
+        order.append("release")
+        app_module.queue.remove_track(tid)
+        return {"connected": True, "playing": False, "paused": False}
+
+    def _locked_unlink(self, *args, **kwargs):
+        """Keep the file locked so delete_track raises SoundManagerError 409.
+        RU: Держит файл заблокированным, чтобы delete_track бросил SoundManagerError 409.
+        """
+        order.append("unlink")
+        raise PermissionError("file in use")
+
+    def _nudge():
+        """Record nudge that must still run after the busy unlink failure.
+        RU: Фиксирует nudge, который всё равно должен выполниться после busy unlink.
+        """
+        order.append("nudge")
+
+    monkeypatch.setattr(Path, "unlink", _locked_unlink)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={"connected": True, "playing": True, "paused": False}
+        ),
+    )
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", _release)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", _nudge)
+
+    res = flask_client.delete(f"/api/tracks/{track_id}")
+    assert res.status_code == 409
+    body = res.get_json()
+    assert body["ok"] is False
+    assert "busy" in body["error"].lower()
+    assert order == ["release", "unlink", "unlink", "nudge"]  # retry then nudge
+    assert Path(track["path"]).exists()
+    listed = flask_client.get("/api/tracks").get_json()["tracks"]
+    assert any(t["id"] == track_id for t in listed)
+
+
+def test_rename_updates_queue_and_now_playing_titles(flask_client):
+    """Bug 3: renaming a track refreshes title snapshots in queue and nowPlaying.
+    RU: Баг 3: переименование трека обновляет снимки title в очереди и nowPlaying.
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="OldName").get_json()["track"]
+    flask_client.post("/api/queue", json={"trackId": track["id"]})
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": track["id"],
+            "title": "OldName",
+            "filename": track["filename"],
+            "path": track["path"],
+        }
+    )
+
+    renamed = flask_client.patch(
+        f"/api/tracks/{track['id']}",
+        json={"nickname": "NewName"},
+    )
+    assert renamed.status_code == 200
+    assert renamed.get_json()["track"]["nickname"] == "NewName"
+
+    snap = flask_client.get("/api/queue").get_json()
+    assert snap["nowPlaying"]["title"] == "NewName"
+    assert snap["queue"][0]["title"] == "NewName"
+
+
+def test_delete_current_track_releases_before_unlink(flask_client, monkeypatch):
+    """Bug 4: deleting the current track must release (wait) before sounds.delete_track.
+    RU: Баг 4: удаление текущего трека должно сделать release (с ожиданием) до delete_track.
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="Playing").get_json()["track"]
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": track["id"],
+            "title": track["nickname"],
+            "filename": track["filename"],
+            "path": track["path"],
+        }
+    )
+
+    order: list[str] = []
+    real_delete = app_module.sounds.delete_track
+
+    def _release(track_id: str):
+        """Record release ordering relative to delete_track and clear queue.
+        RU: Фиксирует порядок release относительно delete_track и очищает очередь.
+        """
+        order.append("release")
+        app_module.queue.remove_track(track_id)
+        return {"connected": True, "playing": False, "paused": False}
+
+    def _delete(track_id: str):
+        """Wrap delete_track to record ordering relative to release.
+        RU: Оборачивает delete_track, чтобы зафиксировать порядок относительно release.
+        """
+        order.append("delete")
+        return real_delete(track_id)
+
+    def _nudge():
+        """Record post-unlink playback nudge.
+        RU: Фиксирует nudge воспроизведения после unlink.
+        """
+        order.append("nudge")
+
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={
+                "connected": True,
+                "playing": True,
+                "paused": False,
+            }
+        ),
+    )
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", _release)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", _nudge)
+    monkeypatch.setattr(app_module.sounds, "delete_track", _delete)
+
+    res = flask_client.delete(f"/api/tracks/{track['id']}")
+    assert res.status_code == 200
+    assert order == ["release", "delete", "nudge"]
+    assert flask_client.get("/api/queue").get_json()["nowPlaying"] is None
+
+
+def test_discord_status_without_token(flask_client):
+    """Discord status reports disabled when no token is configured.
+    RU: Статус Discord показывает disabled без настроенного токена.
+    """
+    res = flask_client.get("/api/discord/status")
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["ok"] is True
+    assert data["discord"]["enabled"] is False
+    assert data["discord"]["connected"] is False
+    assert data["discord"]["ready"] is False
+
+
+def test_discord_guilds_empty_without_token(flask_client):
+    """Guild list is empty when the bot is disabled.
+    RU: Список серверов пуст, когда бот выключен.
+    """
+    res = flask_client.get("/api/discord/guilds")
+    assert res.status_code == 200
+    assert res.get_json()["guilds"] == []
+
+
+def test_discord_join_without_token(flask_client):
+    """Join fails with a clear error when DISCORD_TOKEN is missing.
+    RU: Join падает с понятной ошибкой, если нет DISCORD_TOKEN.
+    """
+    res = flask_client.post(
+        "/api/discord/join",
+        json={"guildId": "1", "channelId": "2"},
+    )
+    assert res.status_code == 400
+    assert "DISCORD_TOKEN" in res.get_json()["error"]
+
+
+def test_queue_skip_stop_without_token(flask_client):
+    """Skip/stop return 400 when Discord bot is disabled.
+    RU: Skip/stop возвращают 400, когда Discord-бот выключен.
+    """
+    skip = flask_client.post("/api/queue/skip")
+    assert skip.status_code == 400
+    stop = flask_client.post("/api/queue/stop")
+    assert stop.status_code == 400
+
+
+def test_leave_without_token_ok(flask_client):
+    """Leave short-circuits cleanly when the bot is disabled / has no loop.
+    RU: Leave корректно завершается, когда бот выключен / нет loop.
+    """
+    # leave() short-circuits when bot disabled / no loop.
+    # RU: leave() коротко замыкается без бота / без loop.
+    res = flask_client.post("/api/discord/leave")
+    assert res.status_code == 200
+    assert res.get_json()["discord"]["enabled"] is False

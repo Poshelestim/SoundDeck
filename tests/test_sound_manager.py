@@ -1,0 +1,166 @@
+"""SoundManager SQLite + uploads CRUD tests.
+RU: Тесты CRUD SoundManager (SQLite + uploads).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from sound_manager import SoundManagerError
+
+
+def test_add_list_and_stable_id(sound_manager, wav_file_storage):
+    """Adding a track persists file + metadata and is listable by id.
+    RU: Добавление трека сохраняет файл + метаданные и доступно по id в списке.
+    """
+    track = sound_manager.add_track(wav_file_storage("clip.wav"), nickname="Clip")
+    assert track["index"] == 1
+    assert track["originalName"] == "clip.wav"
+    assert track["nickname"] == "Clip"
+    assert track["tags"] == []
+    assert track["filename"].endswith(".wav")
+    assert Path(track["path"]).exists()
+
+    listed = sound_manager.list_tracks()
+    assert len(listed) == 1
+    assert listed[0]["id"] == track["id"]
+
+
+def test_add_defaults_nickname_from_stem(sound_manager, wav_file_storage):
+    """Nickname defaults to the original filename stem when omitted.
+    RU: Никнейм по умолчанию берётся из stem исходного имени файла.
+    """
+    track = sound_manager.add_track(wav_file_storage("my-sound.wav"))
+    assert track["nickname"] == "my-sound"
+    assert track["originalName"] == "my-sound.wav"
+
+
+def test_add_with_tags(sound_manager, wav_file_storage):
+    """Tags provided on add are stored and returned by get_track.
+    RU: Теги при добавлении сохраняются и возвращаются через get_track.
+    """
+    track = sound_manager.add_track(
+        wav_file_storage("tagged.wav"),
+        nickname="Tagged",
+        tags=["sfx", "meme"],
+    )
+    assert track["tags"] == ["sfx", "meme"]
+    fetched = sound_manager.get_track(track["id"])
+    assert fetched is not None
+    assert fetched["tags"] == ["sfx", "meme"]
+
+
+def test_rename_nickname_keeps_file_id(sound_manager, sample_track):
+    """Rename changes display name only; id/filename/path stay stable.
+    RU: Rename меняет только отображаемое имя; id/filename/path остаются.
+    """
+    old_id = sample_track["id"]
+    old_filename = sample_track["filename"]
+    old_path = Path(sample_track["path"])
+
+    renamed = sound_manager.rename_track(old_id, "New Nick")
+    assert renamed["id"] == old_id
+    assert renamed["filename"] == old_filename
+    assert renamed["nickname"] == "New Nick"
+    assert renamed["title"] == "New Nick"
+    assert renamed["originalName"] == sample_track["originalName"]
+    assert old_path.exists()
+
+
+def test_rename_empty_nickname_rejected(sound_manager, sample_track):
+    """Blank nicknames are rejected with HTTP 400 semantics.
+    RU: Пустые никнеймы отклоняются со статусом 400.
+    """
+    with pytest.raises(SoundManagerError) as exc:
+        sound_manager.rename_track(sample_track["id"], "   ")
+    assert exc.value.status_code == 400
+
+
+def test_rename_missing_track(sound_manager):
+    """Renaming an unknown id raises 404.
+    RU: Rename неизвестного id даёт 404.
+    """
+    with pytest.raises(SoundManagerError) as exc:
+        sound_manager.rename_track("missing", "Nope")
+    assert exc.value.status_code == 404
+
+
+def test_update_tags(sound_manager, sample_track):
+    """update_tags replaces the stored tag list.
+    RU: update_tags заменяет сохранённый список тегов.
+    """
+    updated = sound_manager.update_tags(sample_track["id"], ["a", "b"])
+    assert updated["tags"] == ["a", "b"]
+
+
+def test_delete_removes_db_and_file(sound_manager, sample_track):
+    """delete_track removes both the DB row and the audio file.
+    RU: delete_track удаляет и строку БД, и аудиофайл.
+    """
+    path = Path(sample_track["path"])
+    assert path.exists()
+    sound_manager.delete_track(sample_track["id"])
+    assert sound_manager.get_track(sample_track["id"]) is None
+    assert sound_manager.list_tracks() == []
+    assert not path.exists()
+
+
+def test_delete_unlink_permission_error_keeps_db_row(sound_manager, sample_track, monkeypatch):
+    """Bug 1 unit: busy-file unlink maps to SoundManagerError 409 and keeps the DB row.
+    RU: Юнит бага 1: занятый файл при unlink → SoundManagerError 409, строка БД сохраняется.
+    """
+    path = Path(sample_track["path"])
+    assert path.exists()
+    track_id = sample_track["id"]
+
+    def _locked_unlink(self, *args, **kwargs):
+        """Simulate a Windows/FFmpeg file lock on every unlink attempt.
+        RU: Симулирует блокировку файла Windows/FFmpeg на каждой попытке unlink.
+        """
+        raise PermissionError("file in use")
+
+    monkeypatch.setattr(Path, "unlink", _locked_unlink)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+
+    with pytest.raises(SoundManagerError) as exc:
+        sound_manager.delete_track(track_id)
+    assert exc.value.status_code == 409
+    assert "busy" in exc.value.message.lower()
+
+    # DB row and on-disk file remain consistent for a later retry.
+    # RU: Строка БД и файл на диске остаются согласованными для повторной попытки.
+    kept = sound_manager.get_track(track_id)
+    assert kept is not None
+    assert kept["id"] == track_id
+    assert path.exists()
+
+
+def test_delete_missing(sound_manager):
+    """Deleting a missing track raises 404.
+    RU: Удаление отсутствующего трека даёт 404.
+    """
+    with pytest.raises(SoundManagerError) as exc:
+        sound_manager.delete_track("nope")
+    assert exc.value.status_code == 404
+
+
+def test_reject_unsupported_extension(sound_manager, wav_file_storage):
+    """Unsupported file extensions are rejected.
+    RU: Неподдерживаемые расширения файлов отклоняются.
+    """
+    with pytest.raises(SoundManagerError) as exc:
+        sound_manager.add_track(wav_file_storage("notes.txt"))
+    assert exc.value.status_code == 400
+
+
+def test_index_increments(sound_manager, wav_file_storage):
+    """Library index increments for each added track.
+    RU: Индекс библиотеки увеличивается для каждого добавленного трека.
+    """
+    a = sound_manager.add_track(wav_file_storage("a.wav"), nickname="A")
+    b = sound_manager.add_track(wav_file_storage("b.wav"), nickname="B")
+    assert a["index"] == 1
+    assert b["index"] == 2
+    assert [t["nickname"] for t in sound_manager.list_tracks()] == ["A", "B"]

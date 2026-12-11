@@ -1,2 +1,259 @@
-result = 2 + 2
-print(result)
+"""Sound library: SQLite metadata + audio files under uploads/.
+RU: Библиотека звуков: метаданные в SQLite + аудиофайлы в uploads/.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from pathlib import Path
+from typing import Any
+
+ALLOWED_EXTENSIONS = {".mp3", ".wav", ".flac", ".m4a"}
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+
+
+class SoundManagerError(Exception):
+    """Domain error with an HTTP-friendly message.
+    RU: Доменная ошибка с сообщением, удобным для HTTP-ответа.
+    """
+
+    def __init__(self, message: str, status_code: int = 400) -> None:
+        """Store message and suggested HTTP status code.
+        RU: Сохраняет сообщение и рекомендуемый HTTP-статус.
+        """
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+
+
+class SoundManager:
+    """CRUD for local audio tracks (DB row + file on disk).
+    RU: CRUD локальных аудио-треков (строка в БД + файл на диске).
+    """
+
+    def __init__(
+        self,
+        upload_dir: str | Path = "uploads",
+        db_path: str | Path = "sounddeck.db",
+    ) -> None:
+        """Open (or create) the upload dir and SQLite schema.
+        RU: Открывает (или создаёт) каталог загрузок и схему SQLite.
+        """
+        self.upload_dir = Path(upload_dir)
+        self.db_path = Path(db_path)
+        self.upload_dir.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        """Open a SQLite connection with Row factory.
+        RU: Открывает соединение SQLite с фабрикой Row.
+        """
+        conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        """Create the tracks table if it does not exist yet.
+        RU: Создаёт таблицу tracks, если её ещё нет.
+        """
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS tracks (
+                    id TEXT PRIMARY KEY,
+                    idx INTEGER NOT NULL UNIQUE,
+                    filename TEXT NOT NULL UNIQUE,
+                    original_name TEXT NOT NULL,
+                    nickname TEXT NOT NULL,
+                    tags TEXT NOT NULL DEFAULT '[]',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            conn.commit()
+
+    def _next_index(self, conn: sqlite3.Connection) -> int:
+        """Allocate the next monotonic library index.
+        RU: Выдаёт следующий монотонный индекс библиотеки.
+        """
+        row = conn.execute("SELECT COALESCE(MAX(idx), 0) + 1 AS next_idx FROM tracks").fetchone()
+        return int(row["next_idx"])
+
+    def _row_to_track(self, row: sqlite3.Row) -> dict[str, Any]:
+        """Convert a DB row into the API track dict.
+        RU: Преобразует строку БД в словарь трека для API.
+        """
+        tags = json.loads(row["tags"] or "[]")
+        return {
+            "id": row["id"],
+            "index": row["idx"],
+            "originalName": row["original_name"],
+            "nickname": row["nickname"],
+            "tags": tags,
+            "filename": row["filename"],
+            "title": row["nickname"],
+            "url": f"/media/{row['filename']}",
+            "path": str(self.upload_dir / row["filename"]),
+        }
+
+    def list_tracks(self) -> list[dict[str, Any]]:
+        """Return all tracks ordered by library index.
+        RU: Возвращает все треки, отсортированные по индексу библиотеки.
+        """
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM tracks ORDER BY idx ASC").fetchall()
+        return [self._row_to_track(row) for row in rows]
+
+    def get_track(self, track_id: str) -> dict[str, Any] | None:
+        """Fetch one track by id, or None if missing.
+        RU: Возвращает один трек по id или None, если не найден.
+        """
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+        return self._row_to_track(row) if row else None
+
+    def add_track(
+        self,
+        file_storage,
+        nickname: str | None = None,
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Validate, save, and register a new uploaded audio file.
+        RU: Проверяет, сохраняет и регистрирует новый загруженный аудиофайл.
+        """
+        if file_storage is None or not getattr(file_storage, "filename", None):
+            raise SoundManagerError("No file provided", 400)
+
+        original_name = Path(file_storage.filename).name
+        suffix = Path(original_name).suffix.lower()
+        if suffix not in ALLOWED_EXTENSIONS:
+            raise SoundManagerError(
+                f"Unsupported format. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
+                400,
+            )
+
+        # Bound size when stream supports seeking.
+        # RU: Ограничиваем размер, если поток поддерживает seek.
+        try:
+            file_storage.stream.seek(0, 2)
+            size = file_storage.stream.tell()
+            file_storage.stream.seek(0)
+            if size > MAX_UPLOAD_BYTES:
+                raise SoundManagerError("File too large (max 50 MB)", 400)
+        except (OSError, AttributeError):
+            pass
+
+        track_id = uuid.uuid4().hex
+        filename = f"{track_id}{suffix}"
+        dest = self.upload_dir / filename
+        display_name = (nickname or Path(original_name).stem).strip() or Path(original_name).stem
+        tag_list = [str(t).strip() for t in (tags or []) if str(t).strip()]
+
+        try:
+            file_storage.save(dest)
+        except Exception as exc:  # noqa: BLE001
+            raise SoundManagerError(f"Failed to save file: {exc}", 500) from exc
+
+        try:
+            with self._connect() as conn:
+                idx = self._next_index(conn)
+                conn.execute(
+                    """
+                    INSERT INTO tracks (id, idx, filename, original_name, nickname, tags)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        track_id,
+                        idx,
+                        filename,
+                        original_name,
+                        display_name,
+                        json.dumps(tag_list, ensure_ascii=False),
+                    ),
+                )
+                conn.commit()
+        except Exception:
+            if dest.exists():
+                dest.unlink(missing_ok=True)
+            raise
+
+        track = self.get_track(track_id)
+        assert track is not None
+        return track
+
+    def rename_track(self, track_id: str, nickname: str) -> dict[str, Any]:
+        """Change the display nickname without renaming the stored file.
+        RU: Меняет отображаемый никнейм, не переименовывая файл на диске.
+        """
+        nickname = (nickname or "").strip()
+        if not nickname:
+            raise SoundManagerError("Nickname is required", 400)
+
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE tracks SET nickname = ? WHERE id = ?",
+                (nickname, track_id),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                raise SoundManagerError("Track not found", 404)
+
+        track = self.get_track(track_id)
+        assert track is not None
+        return track
+
+    def update_tags(self, track_id: str, tags: list[str] | None) -> dict[str, Any]:
+        """Replace the track's tag list (empty list clears tags).
+        RU: Заменяет список тегов трека (пустой список очищает теги).
+        """
+        tag_list = [str(t).strip() for t in (tags or []) if str(t).strip()]
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE tracks SET tags = ? WHERE id = ?",
+                (json.dumps(tag_list, ensure_ascii=False), track_id),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                raise SoundManagerError("Track not found", 404)
+        track = self.get_track(track_id)
+        assert track is not None
+        return track
+
+    def delete_track(self, track_id: str) -> dict[str, Any]:
+        """Unlink the audio file first, then delete the DB row (Windows lock retry).
+        RU: Сначала удаляет аудиофайл, затем строку БД (повтор при блокировке Windows).
+
+        Unlink-before-commit keeps the DB row if the file is still locked (e.g. FFmpeg).
+        Persistent PermissionError becomes SoundManagerError (JSON-friendly), not a raw 500.
+        RU: Unlink до commit сохраняет строку БД, если файл ещё заблокирован (напр. FFmpeg).
+        Стойкий PermissionError → SoundManagerError (удобно для JSON), а не сырой 500.
+        """
+        track = self.get_track(track_id)
+        if track is None:
+            raise SoundManagerError("Track not found", 404)
+
+        path = Path(track["path"])
+        if path.exists():
+            # Windows can briefly keep a lock after media/serve; retry once.
+            # RU: Windows может кратко держать блокировку после раздачи media; один повтор.
+            try:
+                path.unlink(missing_ok=True)
+            except PermissionError:
+                import time
+
+                time.sleep(0.1)
+                try:
+                    path.unlink(missing_ok=True)
+                except PermissionError as exc:
+                    raise SoundManagerError(
+                        "Audio file is busy (in use by playback); "
+                        "stop playback and try again",
+                        409,
+                    ) from exc
+
+        with self._connect() as conn:
+            conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
+            conn.commit()
+        return track

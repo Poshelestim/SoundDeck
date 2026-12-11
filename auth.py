@@ -1,2 +1,1 @@
-result = 2 + 2
-print(result)
+"""Discord OAuth / auth — deferred past v1 (localhost UI has no login)."""

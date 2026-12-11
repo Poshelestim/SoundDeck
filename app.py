@@ -1,39 +1,360 @@
-#from flask import Flask, render_template 
-#
-#app = Flask(__name__)
-#
-## Главная страница
-#@app.route("/")
-#def home():
-#    return render_template("index.html", name="Алекс")  # Подключаем HTML-шаблон
-#
-## Страница "Stats"
-#@app.route("/stats")
-#def stats():
-#    return "<h1>Статистика</h1><p>Здесь будет статистика!</p>"
-#
-## Страница "Settings"
-#@app.route("/settings")
-#def settings():
-#    return "<h1>Настройки</h1><p>Здесь будут настройки!</p>"
-#
-#if __name__ == "__main__": 
-#    app.run(debug=True) # debug=True включает автоперезапуск сервера при изменении кода.
+"""SoundDeck local UI + JSON API. Flask thread + Discord asyncio bot in one process.
+RU: Локальный UI и JSON API SoundDeck. Поток Flask + asyncio-бот Discord в одном процессе.
+"""
 
-from reactpy import component, html
-from reactpy.backend.flask import configure
-from flask import Flask
+from __future__ import annotations
 
-app = Flask(__name__)
+import atexit
+import logging
+import os
+from pathlib import Path
 
-@app.route("/")
-def home():
-    return html.div(
-        html.h1("Добро пожаловать!"),
-        html.p("Это простое ReactPy приложение на Flask.")
-    )
+from dotenv import load_dotenv
+from flask import Flask, jsonify, render_template, request, send_from_directory
 
-configure(app, home)
+from bot import DiscordBotService
+from queue_service import QueueService
+from sound_manager import SoundManager, SoundManagerError
 
-if __name__ == "__main__": 
-    app.run(debug=True) # debug=True включает автоперезапуск сервера при изменении кода.
+load_dotenv()
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("sounddeck")
+
+BASE_DIR = Path(__file__).resolve().parent
+
+# Module-level handles rebound by create_app() / tests.
+# RU: Модульные хендлы, которые create_app()/тесты переназначают.
+UPLOAD_DIR = BASE_DIR / "uploads"
+DB_PATH = BASE_DIR / "sounddeck.db"
+sounds: SoundManager
+queue: QueueService
+bot: DiscordBotService
+app: Flask
+
+
+def create_app(
+    *,
+    upload_dir: str | Path | None = None,
+    db_path: str | Path | None = None,
+    start_bot: bool = False,
+) -> Flask:
+    """Build (or rebuild) the Flask app and shared services.
+    RU: Собирает (или пересобирает) Flask-приложение и общие сервисы.
+
+    Tests pass temporary upload/db paths. Production uses defaults under BASE_DIR.
+    RU: В тестах — временные пути upload/db; в проде — значения по умолчанию под BASE_DIR.
+    """
+    global UPLOAD_DIR, DB_PATH, sounds, queue, bot, app
+
+    UPLOAD_DIR = Path(upload_dir) if upload_dir is not None else BASE_DIR / "uploads"
+    DB_PATH = Path(db_path) if db_path is not None else BASE_DIR / "sounddeck.db"
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+    flask_app = Flask(__name__)
+    flask_app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
+
+    sounds = SoundManager(upload_dir=UPLOAD_DIR, db_path=DB_PATH)
+    queue = QueueService()
+    bot = DiscordBotService(queue=queue, sounds=sounds)
+
+    _register_routes(flask_app)
+
+    if start_bot:
+        bot.start()
+
+    app = flask_app
+    return flask_app
+
+
+def _error(message: str, status: int = 400):
+    """Return a JSON error payload with the given HTTP status.
+    RU: Возвращает JSON с ошибкой и указанным HTTP-статусом.
+    """
+    return jsonify({"ok": False, "error": message}), status
+
+
+def _parse_tags(raw) -> list[str]:
+    """Normalize tags from a comma-separated string or JSON list.
+    RU: Нормализует теги из строки через запятую или JSON-списка.
+    """
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        return [str(t).strip() for t in raw if str(t).strip()]
+    if isinstance(raw, str):
+        return [t.strip() for t in raw.split(",") if t.strip()]
+    raise SoundManagerError("tags must be a list or comma-separated string", 400)
+
+
+def _register_routes(flask_app: Flask) -> None:
+    """Attach HTTP routes and error handlers to the Flask app.
+    RU: Вешает HTTP-маршруты и обработчики ошибок на Flask-приложение.
+    """
+
+    @flask_app.errorhandler(SoundManagerError)
+    def handle_sound_error(exc: SoundManagerError):
+        """Map SoundManagerError to a JSON HTTP error response.
+        RU: Преобразует SoundManagerError в JSON HTTP-ответ с ошибкой.
+        """
+        return _error(exc.message, exc.status_code)
+
+    @flask_app.get("/")
+    def index():
+        """Serve the main soundboard HTML page.
+        RU: Отдаёт главную HTML-страницу саундборда.
+        """
+        return render_template("index.html")
+
+    @flask_app.get("/api/tracks")
+    def api_list_tracks():
+        """List all library tracks as JSON.
+        RU: Возвращает список всех треков библиотеки в JSON.
+        """
+        return jsonify({"ok": True, "tracks": sounds.list_tracks()})
+
+    @flask_app.post("/api/tracks")
+    def api_add_track():
+        """Upload a new audio file into the library (optional nickname/tags).
+        RU: Загружает новый аудиофайл в библиотеку (никнейм/теги необязательны).
+        """
+        file = request.files.get("file")
+        nickname = request.form.get("nickname")
+        tags = _parse_tags(request.form.get("tags", ""))
+        track = sounds.add_track(file, nickname=nickname, tags=tags)
+        return jsonify({"ok": True, "track": track}), 201
+
+    @flask_app.patch("/api/tracks/<track_id>")
+    def api_update_track(track_id: str):
+        """Update track nickname and/or tags via JSON body.
+        RU: Обновляет никнейм и/или теги трека через JSON-тело.
+
+        Nickname changes also refresh matching queue/nowPlaying title snapshots.
+        RU: Смена никнейма также обновляет снимки title в очереди/nowPlaying.
+        """
+        data = request.get_json(silent=True) or {}
+        if "nickname" not in data and "tags" not in data:
+            return _error("nickname or tags is required")
+        track = None
+        if "nickname" in data:
+            track = sounds.rename_track(track_id, data.get("nickname"))
+            queue.update_track_title(
+                track_id,
+                track.get("nickname") or track.get("title") or track_id,
+            )
+        if "tags" in data:
+            track = sounds.update_tags(track_id, _parse_tags(data.get("tags")))
+        return jsonify({"ok": True, "track": track})
+
+    @flask_app.delete("/api/tracks/<track_id>")
+    def api_delete_track(track_id: str):
+        """Delete a track from library/queue; wait for FFmpeg release before unlink.
+        RU: Удаляет трек из библиотеки/очереди; ждёт отпускания FFmpeg до unlink.
+
+        When current and Discord is connected: release (stop without advancing, wait for after),
+        then unlink, then nudge (nudge also clears delete hold). Release on any current id while
+        connected — not only playing/paused — so idle nowPlaying gaps still wait for FFmpeg.
+        Non-current: unlink first, then remove from queue (409 keeps queue entries). Release
+        failure fails closed (no unlink). After a successful release, nudge still runs even if
+        unlink returns 409 so remaining queue items start.
+        RU: Если текущий и Discord подключён: release (stop без продвижения, ждать after),
+        затем unlink, затем nudge (nudge также снимает delete-hold). Release для любого текущего
+        id при connected — не только playing/paused — чтобы idle nowPlaying тоже ждал FFmpeg.
+        Не-текущий: сначала unlink, потом remove из очереди (409 сохраняет queue). Ошибка
+        release — fail-closed (без unlink). После успешного release nudge всё равно вызывается
+        даже при 409 на unlink, чтобы стартовали остальные.
+        """
+        # Capture before release/remove clears nowPlaying for this id.
+        # RU: Запоминаем до того, как release/remove сбросят nowPlaying для этого id.
+        now = queue.snapshot().get("nowPlaying")
+        was_current = bool(now and now.get("trackId") == track_id)
+
+        released = False
+        should_nudge = False
+        try:
+            if was_current and bot.status().get("connected"):
+                try:
+                    bot.release_current_for_delete(track_id)
+                    released = True
+                    # Playback stopped / queue cleared for this id — wake remaining items
+                    # even if the subsequent unlink fails (busy file → 409).
+                    # RU: Playback остановлен / очередь очищена для id — будим остальные
+                    # даже если последующий unlink упадёт (занятый файл → 409).
+                    should_nudge = True
+                except Exception:  # noqa: BLE001
+                    logger.exception("Release before delete failed")
+                    return _error(
+                        "Failed to release track from playback; try again",
+                        503,
+                    )
+
+            # Unlink before dropping non-released queue rows so a busy-file 409 keeps queue state.
+            # RU: Unlink до очистки queue (без release), чтобы busy-file 409 сохранил состояние очереди.
+            track = sounds.delete_track(track_id)
+            if not released:
+                queue.remove_track(track_id)
+            should_nudge = True
+            return jsonify({"ok": True, "track": track})
+        finally:
+            # Safe to advance once released and/or unlinked / gone from the queue.
+            # RU: Можно продвигать очередь после release и/или unlink / очистки очереди.
+            if should_nudge:
+                try:
+                    bot.nudge_playback()
+                except Exception:  # noqa: BLE001
+                    logger.exception("Nudge after delete failed")
+
+    @flask_app.get("/media/<path:filename>")
+    def media(filename: str):
+        """Serve an uploaded audio file for browser preview.
+        RU: Отдаёт загруженный аудиофайл для превью в браузере.
+        """
+        return send_from_directory(UPLOAD_DIR, filename)
+
+    @flask_app.get("/api/queue")
+    def api_queue():
+        """Return the current Discord play queue snapshot.
+        RU: Возвращает снимок текущей очереди воспроизведения Discord.
+        """
+        return jsonify({"ok": True, **queue.snapshot()})
+
+    @flask_app.post("/api/queue")
+    def api_enqueue():
+        """Enqueue a library track for Discord playback.
+        RU: Ставит трек из библиотеки в очередь Discord.
+        """
+        data = request.get_json(silent=True) or {}
+        track_id = data.get("trackId") or data.get("track_id")
+        if not track_id:
+            return _error("trackId is required")
+        track = sounds.get_track(track_id)
+        if track is None:
+            return _error("Track not found", 404)
+        item = queue.enqueue(track)
+        # Queue listener kicks Discord playback when the bot is already in a VC.
+        # RU: Слушатель очереди запускает воспроизведение, если бот уже в голосовом канале.
+        return jsonify({"ok": True, "item": item, **queue.snapshot()}), 201
+
+    @flask_app.delete("/api/queue/<item_id>")
+    def api_dequeue(item_id: str):
+        """Remove one item from the play queue by itemId.
+        RU: Удаляет один элемент из очереди по itemId.
+        """
+        if not queue.remove(item_id):
+            return _error("Queue item not found", 404)
+        return jsonify({"ok": True, **queue.snapshot()})
+
+    @flask_app.post("/api/queue/clear")
+    def api_queue_clear():
+        """Clear pending queue items without stopping now-playing.
+        RU: Очищает ожидающие элементы очереди, не останавливая текущий трек.
+        """
+        queue.clear(clear_now_playing=False)
+        return jsonify({"ok": True, **queue.snapshot()})
+
+    @flask_app.post("/api/queue/skip")
+    def api_queue_skip():
+        """Skip the currently playing Discord track.
+        RU: Пропускает текущий играющий трек в Discord.
+        """
+        try:
+            status = bot.skip()
+        except Exception as exc:  # noqa: BLE001
+            return _error(str(exc), 400)
+        return jsonify({"ok": True, "discord": status, **queue.snapshot()})
+
+    @flask_app.post("/api/queue/stop")
+    def api_queue_stop():
+        """Stop Discord playback and clear the queue.
+        RU: Останавливает воспроизведение Discord и очищает очередь.
+        """
+        try:
+            status = bot.stop_playback()
+        except Exception as exc:  # noqa: BLE001
+            return _error(str(exc), 400)
+        return jsonify({"ok": True, "discord": status, **queue.snapshot()})
+
+    @flask_app.get("/api/discord/status")
+    def api_discord_status():
+        """Return Discord bot connection/playback status plus queue snapshot.
+        RU: Возвращает статус бота Discord (связь/воспроизведение) и снимок очереди.
+        """
+        return jsonify({"ok": True, "discord": bot.status(), **queue.snapshot()})
+
+    @flask_app.get("/api/discord/guilds")
+    def api_discord_guilds():
+        """List Discord guilds and voice channels visible to the bot.
+        RU: Список серверов Discord и голосовых каналов, видимых боту.
+        """
+        try:
+            guilds = bot.list_guilds() if bot.enabled else []
+        except Exception as exc:  # noqa: BLE001
+            return _error(str(exc), 400)
+        return jsonify({"ok": True, "guilds": guilds, "discord": bot.status()})
+
+    @flask_app.post("/api/discord/join")
+    def api_discord_join():
+        """Join a Discord voice channel (guildId/channelId or .env defaults).
+        RU: Подключается к голосовому каналу Discord (guildId/channelId или значения из .env).
+        """
+        data = request.get_json(silent=True) or {}
+        guild_id = data.get("guildId") or data.get("guild_id")
+        channel_id = data.get("channelId") or data.get("channel_id")
+        try:
+            status = bot.join(
+                int(guild_id) if guild_id not in (None, "") else None,
+                int(channel_id) if channel_id not in (None, "") else None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return _error(str(exc), 400)
+        return jsonify({"ok": True, "discord": status, **queue.snapshot()})
+
+    @flask_app.post("/api/discord/leave")
+    def api_discord_leave():
+        """Leave the current Discord voice channel and clear playback state.
+        RU: Выходит из текущего голосового канала Discord и сбрасывает состояние воспроизведения.
+        """
+        try:
+            status = bot.leave()
+        except Exception as exc:  # noqa: BLE001
+            return _error(str(exc), 400)
+        return jsonify({"ok": True, "discord": status, **queue.snapshot()})
+
+    @flask_app.post("/api/discord/skip")
+    def api_discord_skip():
+        """Alias for queue skip under the Discord API prefix.
+        RU: Алиас skip очереди под префиксом Discord API.
+        """
+        return api_queue_skip()
+
+    @flask_app.post("/api/discord/stop")
+    def api_discord_stop():
+        """Alias for queue stop under the Discord API prefix.
+        RU: Алиас stop очереди под префиксом Discord API.
+        """
+        return api_queue_stop()
+
+
+def _startup() -> None:
+    """Prepare uploads dir and start the Discord bot for the __main__ entrypoint.
+    RU: Готовит каталог uploads и запускает Discord-бота для точки входа __main__.
+    """
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    bot.start()
+
+
+# Default app instance for `flask run` / imports; bot starts only via __main__.
+# RU: Экземпляр приложения по умолчанию для `flask run`/импортов; бот стартует только из __main__.
+create_app(start_bot=False)
+atexit.register(lambda: bot.stop() if bot else None)
+
+
+if __name__ == "__main__":
+    _startup()
+    # Localhost-only for v1 (no auth).
+    # RU: В v1 слушаем только localhost (без авторизации).
+    host = os.getenv("FLASK_HOST", "127.0.0.1")
+    port = int(os.getenv("FLASK_PORT", "5000"))
+    # use_reloader=False so the Discord thread is not double-started.
+    # RU: use_reloader=False, чтобы поток Discord не стартовал дважды.
+    app.run(host=host, port=port, debug=False, use_reloader=False, threaded=True)
