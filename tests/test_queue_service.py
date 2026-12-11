@@ -138,6 +138,28 @@ def test_clear_now_playing_helper(queue_service: QueueService):
     assert queue_service.snapshot()["nowPlaying"] is None
 
 
+def test_clear_now_playing_skips_notify_when_already_clear(queue_service: QueueService):
+    """Redundant clear_now_playing must not notify (avoids pump Task storms).
+    RU: Лишний clear_now_playing не должен notify (без шторма pump Task).
+    """
+    calls: list[int] = []
+    queue_service.add_listener(lambda: calls.append(1))
+    queue_service.clear_now_playing()
+    queue_service.clear_now_playing()
+    assert calls == []
+
+
+def test_empty_pop_next_skips_notify_when_already_idle(queue_service: QueueService):
+    """Empty pop_next with no nowPlaying must not notify.
+    RU: Пустой pop_next без nowPlaying не должен notify.
+    """
+    calls: list[int] = []
+    queue_service.add_listener(lambda: calls.append(1))
+    assert queue_service.pop_next() is None
+    assert queue_service.pop_next() is None
+    assert calls == []
+
+
 def test_listener_notified_on_enqueue(queue_service: QueueService):
     """Listeners are notified after enqueue.
     RU: Слушатели уведомляются после enqueue.
