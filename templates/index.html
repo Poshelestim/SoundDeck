@@ -490,6 +490,15 @@
         li.querySelector('[data-act="delete"]').onclick = async () => {
           if (!confirm(`Удалить «${t.nickname || t.title}»?`)) return;
           try {
+            // Release browser preview lock before unlink (Windows file busy).
+            // RU: Снимаем блокировку превью в браузере до unlink (файл занят на Windows).
+            const previewSrc = preview.getAttribute("src") || "";
+            if (previewSrc === t.url || (t.filename && preview.src.includes(t.filename))) {
+              preview.pause();
+              preview.removeAttribute("src");
+              preview.load();
+              previewTitle.textContent = "Ничего не выбрано";
+            }
             await api(`/api/tracks/${t.id}`, { method: "DELETE" });
             await refreshTracks();
             await refreshQueue();

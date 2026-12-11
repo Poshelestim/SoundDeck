@@ -109,6 +109,25 @@ def test_remove_track_drops_queue_and_now_playing(queue_service: QueueService):
     assert [i["trackId"] for i in snap["queue"]] == ["b"]
 
 
+def test_update_track_title_updates_queue_and_now_playing(queue_service: QueueService):
+    """Bug 3 unit: update_track_title refreshes matching queue and nowPlaying title snapshots.
+    RU: Юнит бага 3: update_track_title обновляет снимки title в очереди и nowPlaying.
+    """
+    queue_service.enqueue(_track("a", "OldA"))
+    queue_service.enqueue(_track("b", "OldB"))
+    queue_service.pop_next()  # now playing A
+    queue_service.enqueue(_track("a", "OldA-again"))
+
+    count = queue_service.update_track_title("a", "NewA")
+    assert count == 2
+    snap = queue_service.snapshot()
+    assert snap["nowPlaying"]["title"] == "NewA"
+    assert snap["queue"][0]["title"] == "OldB"
+    assert snap["queue"][1]["title"] == "NewA"
+
+    assert queue_service.update_track_title("missing", "Nope") == 0
+
+
 def test_clear_now_playing_helper(queue_service: QueueService):
     """clear_now_playing only clears the current marker.
     RU: clear_now_playing сбрасывает только текущий маркер.

@@ -128,6 +128,9 @@ def _register_routes(flask_app: Flask) -> None:
     def api_update_track(track_id: str):
         """Update track nickname and/or tags via JSON body.
         RU: Обновляет никнейм и/или теги трека через JSON-тело.
+
+        Nickname changes also refresh matching queue/nowPlaying title snapshots.
+        RU: Смена никнейма также обновляет снимки title в очереди/nowPlaying.
         """
         data = request.get_json(silent=True) or {}
         if "nickname" not in data and "tags" not in data:
@@ -135,34 +138,51 @@ def _register_routes(flask_app: Flask) -> None:
         track = None
         if "nickname" in data:
             track = sounds.rename_track(track_id, data.get("nickname"))
+            queue.update_track_title(
+                track_id,
+                track.get("nickname") or track.get("title") or track_id,
+            )
         if "tags" in data:
             track = sounds.update_tags(track_id, _parse_tags(data.get("tags")))
         return jsonify({"ok": True, "track": track})
 
     @flask_app.delete("/api/tracks/<track_id>")
     def api_delete_track(track_id: str):
-        """Delete a track from library/queue; skip only if it was current (playing/paused).
-        RU: Удаляет трек из библиотеки/очереди; skip только если он был текущим (играет/пауза).
+        """Delete a track from library/queue; wait for FFmpeg release before unlink.
+        RU: Удаляет трек из библиотеки/очереди; ждёт отпускания FFmpeg до unlink.
+
+        When current (playing/paused): remove from queue first, stop without advancing,
+        wait for Discord after/FFmpeg cleanup, then unlink, then nudge the next item.
+        RU: Если текущий (играет/пауза): сначала убрать из очереди, stop без продвижения,
+        дождаться after/FFmpeg, затем unlink, затем nudge следующего.
         """
-        # Capture before remove_track clears nowPlaying for this id.
-        # RU: Запоминаем до того, как remove_track сбросит nowPlaying для этого id.
+        # Capture before release/remove clears nowPlaying for this id.
+        # RU: Запоминаем до того, как release/remove сбросят nowPlaying для этого id.
         now = queue.snapshot().get("nowPlaying")
         was_current = bool(now and now.get("trackId") == track_id)
 
-        track = sounds.delete_track(track_id)
-        queue.remove_track(track_id)
-
-        # Interrupt Discord only when the deleted track was current and active.
-        # RU: Прерываем Discord только если удалённый трек был текущим и активным.
+        released = False
         if was_current:
             status = bot.status()
             if status.get("connected") and (
                 status.get("playing") or status.get("paused")
             ):
                 try:
-                    bot.skip()
+                    bot.release_current_for_delete(track_id)
+                    released = True
                 except Exception:  # noqa: BLE001
-                    logger.exception("Skip after delete failed")
+                    logger.exception("Release before delete failed")
+
+        if not released:
+            queue.remove_track(track_id)
+
+        track = sounds.delete_track(track_id)
+        # Safe to advance now that the deleted file is unlinked / gone from the queue.
+        # RU: Можно продвигать очередь: удалённый файл уже unlink / убран из очереди.
+        try:
+            bot.nudge_playback()
+        except Exception:  # noqa: BLE001
+            logger.exception("Nudge after delete failed")
         return jsonify({"ok": True, "track": track})
 
     @flask_app.get("/media/<path:filename>")

@@ -99,6 +99,24 @@ class QueueService:
                 self._now_playing = None
         self._notify()
 
+    def update_track_title(self, track_id: str, title: str) -> int:
+        """Update title snapshots for matching queue/nowPlaying items; return count.
+        RU: Обновляет снимки title у совпадающих элементов очереди/nowPlaying; возвращает число.
+        """
+        title = (title or "").strip() or track_id
+        updated = 0
+        with self._lock:
+            for item in self._items:
+                if item.get("trackId") == track_id:
+                    item["title"] = title
+                    updated += 1
+            if self._now_playing and self._now_playing.get("trackId") == track_id:
+                self._now_playing["title"] = title
+                updated += 1
+        if updated:
+            self._notify()
+        return updated
+
     def pop_next(self) -> dict[str, Any] | None:
         """Pop the next item into now-playing, or clear now-playing if empty.
         RU: Достаёт следующий элемент в now-playing или сбрасывает его, если очередь пуста.

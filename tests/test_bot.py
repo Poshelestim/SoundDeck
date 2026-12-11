@@ -28,13 +28,16 @@ def bot_pair(tmp_library, monkeypatch):
 
 
 def test_optional_int():
-    """_optional_int parses ints and treats blanks as None.
-    RU: _optional_int парсит int и трактует пустые значения как None.
+    """Bug 2 helper: _optional_int parses ints and treats blanks/invalid as None.
+    RU: Хелпер бага 2: _optional_int парсит int и трактует пустые/некорректные как None.
     """
     assert _optional_int(None) is None
     assert _optional_int("") is None
     assert _optional_int("  ") is None
     assert _optional_int("42") == 42
+    assert _optional_int("abc") is None
+    assert _optional_int("12.5") is None
+    assert _optional_int(" 99 ") == 99
 
 
 def test_disabled_without_token(bot_pair):
@@ -105,6 +108,41 @@ def test_defaults_from_env(tmp_library, monkeypatch):
     assert bot.default_guild_id == 111
     assert bot.default_channel_id == 222
     assert bot.status()["defaults"] == {"guildId": "111", "channelId": "222"}
+
+
+def test_invalid_discord_env_ids_are_ignored(tmp_library, monkeypatch):
+    """Bug 2: non-numeric DISCORD_* IDs must not crash DiscordBotService.__init__.
+    RU: Баг 2: нечисловые DISCORD_* ID не должны ронять DiscordBotService.__init__.
+    """
+    monkeypatch.setenv("DISCORD_TOKEN", "unit-test-placeholder")
+    monkeypatch.setenv("DISCORD_GUILD_ID", "abc")
+    monkeypatch.setenv("DISCORD_VOICE_CHANNEL_ID", "not-a-number")
+    upload_dir, db_path = tmp_library
+    bot = DiscordBotService(
+        queue=QueueService(),
+        sounds=SoundManager(upload_dir=upload_dir, db_path=db_path),
+    )
+    assert bot.default_guild_id is None
+    assert bot.default_channel_id is None
+    assert bot.status()["defaults"] == {"guildId": None, "channelId": None}
+
+
+def test_create_app_survives_invalid_discord_env(tmp_path, monkeypatch):
+    """Bug 2: create_app must not crash when DISCORD_* IDs are non-numeric.
+    RU: Баг 2: create_app не должен падать при нечисловых DISCORD_* ID.
+    """
+    import app as app_module
+
+    monkeypatch.setenv("DISCORD_GUILD_ID", "abc")
+    monkeypatch.setenv("DISCORD_VOICE_CHANNEL_ID", "xyz")
+    flask_app = app_module.create_app(
+        upload_dir=tmp_path / "uploads",
+        db_path=tmp_path / "sounddeck.db",
+        start_bot=False,
+    )
+    assert flask_app is not None
+    assert app_module.bot.default_guild_id is None
+    assert app_module.bot.default_channel_id is None
 
 
 def test_pump_queue_plays_with_mocked_voice(bot_pair, tmp_path):
@@ -301,8 +339,8 @@ def test_after_track_advances_queue(bot_pair, tmp_path):
 
 
 def test_after_track_respects_stop(bot_pair):
-    """_after_track does not auto-advance when stop was requested.
-    RU: _after_track не продвигает очередь, если был запрошен stop.
+    """_after_track does not auto-advance when stop was requested and queue is empty.
+    RU: _after_track не продвигает очередь, если был stop и очередь пуста.
     """
     bot, queue, _ = bot_pair
     queue.set_now_playing({"trackId": "t1"})
@@ -312,3 +350,227 @@ def test_after_track_respects_stop(bot_pair):
     assert bot._stop_requested is False
     assert queue.snapshot()["nowPlaying"] is None
     bot._voice.play.assert_not_called()
+
+
+def test_release_current_for_delete_waits_for_after_before_returning(bot_pair, tmp_path):
+    """Delete release stops voice, waits for after/FFmpeg cleanup, and does not pump yet.
+    RU: Release при delete останавливает voice, ждёт after/FFmpeg и пока не качает очередь.
+
+    Asserts order: remove_track → stop → after → return, with no voice.play of deleted id.
+    RU: Порядок: remove_track → stop → after → return, без voice.play удалённого id.
+    """
+    bot, queue, _ = bot_pair
+    audio = tmp_path / "held.wav"
+    audio.write_bytes(b"RIFF")
+    track = {
+        "id": "held",
+        "nickname": "Held",
+        "filename": "held.wav",
+        "path": str(audio),
+        "url": "/media/held.wav",
+    }
+    queue.enqueue(track)
+    queue.pop_next()
+    queue.enqueue(track)  # same id still next — must not be reopened before unlink
+
+    order: list[str] = []
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = True
+    voice.is_paused.return_value = False
+
+    async def _run():
+        """Drive release_current_for_delete with a stop that fires after.
+        RU: Запускает release_current_for_delete, где stop вызывает after.
+        """
+        bot._loop = asyncio.get_running_loop()
+        bot._voice = voice
+        bot._ready.set()
+
+        def _stop():
+            """Simulate discord.py stop → after callback on the bot loop.
+            RU: Симулирует stop discord.py → after-колбэк на loop бота.
+            """
+            order.append("stop")
+            voice.is_playing.return_value = False
+
+            async def _fire_after():
+                """Run _after_track as the voice after-callback would.
+                RU: Выполняет _after_track, как это сделал бы after-колбэк voice.
+                """
+                order.append("after")
+                await bot._after_track()
+
+            asyncio.get_running_loop().create_task(_fire_after())
+
+        voice.stop.side_effect = _stop
+        with patch("bot.discord.FFmpegPCMAudio") as ffmpeg:
+            await bot._release_current_for_delete("held")
+            order.append("release_done")
+        return ffmpeg
+
+    ffmpeg = asyncio.run(_run())
+    assert order == ["stop", "after", "release_done"]
+    assert bot._hold_advance is False
+    ffmpeg.assert_not_called()
+    voice.play.assert_not_called()
+    snap = queue.snapshot()
+    assert snap["nowPlaying"] is None
+    assert snap["queue"] == []  # duplicate same-id copies removed before wait
+
+
+def test_release_current_for_delete_does_not_double_clear_then_play_same_id(
+    bot_pair, tmp_path
+):
+    """Deleting current when same id is next must not pump that id during release.
+    RU: Удаление текущего, когда тот же id следующий, не должно качать этот id во время release.
+
+    Asserts hold_advance blocks after from pumping; remaining other tracks stay queued.
+    RU: Проверяет, что hold_advance не даёт after качать; другие треки остаются в очереди.
+    """
+    bot, queue, _ = bot_pair
+    held = tmp_path / "a.wav"
+    other = tmp_path / "b.wav"
+    held.write_bytes(b"RIFF")
+    other.write_bytes(b"RIFF")
+    queue.set_now_playing(
+        {
+            "itemId": "np",
+            "trackId": "a",
+            "title": "A",
+            "filename": "a.wav",
+            "path": str(held),
+        }
+    )
+    queue.enqueue(
+        {
+            "id": "a",
+            "nickname": "A",
+            "filename": "a.wav",
+            "path": str(held),
+            "url": "/media/a.wav",
+        }
+    )
+    queue.enqueue(
+        {
+            "id": "b",
+            "nickname": "B",
+            "filename": "b.wav",
+            "path": str(other),
+            "url": "/media/b.wav",
+        }
+    )
+
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = True
+    voice.is_paused.return_value = False
+    clears: list[str] = []
+
+    real_clear = queue.clear_now_playing
+
+    def _clear_now_playing():
+        """Count clear_now_playing calls during release/after.
+        RU: Считает вызовы clear_now_playing во время release/after.
+        """
+        clears.append("clear")
+        return real_clear()
+
+    queue.clear_now_playing = _clear_now_playing  # type: ignore[method-assign]
+
+    async def _run():
+        """Release track a while b remains queued; after must not play a or b yet.
+        RU: Release трека a, пока b в очереди; after ещё не должен играть a или b.
+        """
+        bot._loop = asyncio.get_running_loop()
+        bot._voice = voice
+
+        def _stop():
+            """Fire after while hold_advance is set.
+            RU: Вызывает after, пока установлен hold_advance.
+            """
+            voice.is_playing.return_value = False
+            asyncio.get_running_loop().create_task(bot._after_track())
+
+        voice.stop.side_effect = _stop
+        with patch("bot.discord.FFmpegPCMAudio") as ffmpeg:
+            await bot._release_current_for_delete("a")
+        return ffmpeg
+
+    ffmpeg = asyncio.run(_run())
+    ffmpeg.assert_not_called()
+    voice.play.assert_not_called()
+    snap = queue.snapshot()
+    assert snap["nowPlaying"] is None
+    assert [i["trackId"] for i in snap["queue"]] == ["b"]
+    # remove_track + after clear_now_playing; must not thrash/clear during a pumped play.
+    # RU: remove_track + after clear_now_playing; без thrash/clear во время pump play.
+    assert len(clears) <= 2
+
+
+def test_after_track_wakes_enqueue_missed_during_stop(bot_pair, tmp_path):
+    """After Stop, an enqueue during _stop_requested still starts once after clears.
+    RU: После Stop enqueue во время _stop_requested всё равно стартует, когда after снимет флаг.
+
+    Simulates Stop→enqueue race: wake is remembered and pumped when stop clears.
+    RU: Симулирует гонку Stop→enqueue: wake запоминается и качается при снятии stop.
+    """
+    bot, queue, _ = bot_pair
+    audio = tmp_path / "next.wav"
+    audio.write_bytes(b"RIFF")
+
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = False
+    voice.is_paused.return_value = False
+    bot._voice = voice
+    bot._stop_requested = True
+    bot._wake_after_stop = True  # enqueue notify while Stop gated the pump
+    queue.enqueue(
+        {
+            "id": "next",
+            "nickname": "Next",
+            "filename": "next.wav",
+            "path": str(audio),
+            "url": "/media/next.wav",
+        }
+    )
+
+    async def _run():
+        """Clear stop via _after_track and assert the remembered wake pumps.
+        RU: Снимает stop через _after_track и проверяет, что запомненный wake качает.
+        """
+        bot._loop = asyncio.get_running_loop()
+        fake_source = object()
+        with patch("bot.discord.FFmpegPCMAudio", return_value=fake_source) as ffmpeg:
+            await bot._after_track()
+        return ffmpeg, fake_source
+
+    ffmpeg, fake_source = asyncio.run(_run())
+    assert bot._stop_requested is False
+    assert bot._wake_after_stop is False
+    ffmpeg.assert_called_once_with(str(audio))
+    voice.play.assert_called_once()
+    assert voice.play.call_args.args[0] is fake_source
+    assert queue.snapshot()["nowPlaying"]["trackId"] == "next"
+
+
+def test_on_queue_change_records_wake_while_stopped(bot_pair):
+    """_on_queue_change during Stop sets _wake_after_stop instead of pumping.
+    RU: _on_queue_change во время Stop ставит _wake_after_stop вместо pump.
+    """
+    bot, queue, _ = bot_pair
+    bot.token = "unit-test-placeholder"  # enable listener path
+    bot._loop = object()  # truthy stand-in; pump must not be scheduled
+    bot._ready.set()
+    bot._stop_requested = True
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = False
+    bot._voice = voice
+
+    with patch("bot.asyncio.run_coroutine_threadsafe") as schedule:
+        bot._on_queue_change()
+    assert bot._wake_after_stop is True
+    schedule.assert_not_called()
+    assert queue.snapshot()["queue"] == []

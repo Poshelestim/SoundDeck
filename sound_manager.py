@@ -226,7 +226,9 @@ class SoundManager:
         RU: Сначала удаляет аудиофайл, затем строку БД (повтор при блокировке Windows).
 
         Unlink-before-commit keeps the DB row if the file is still locked (e.g. FFmpeg).
+        Persistent PermissionError becomes SoundManagerError (JSON-friendly), not a raw 500.
         RU: Unlink до commit сохраняет строку БД, если файл ещё заблокирован (напр. FFmpeg).
+        Стойкий PermissionError → SoundManagerError (удобно для JSON), а не сырой 500.
         """
         track = self.get_track(track_id)
         if track is None:
@@ -242,7 +244,14 @@ class SoundManager:
                 import time
 
                 time.sleep(0.1)
-                path.unlink(missing_ok=True)
+                try:
+                    path.unlink(missing_ok=True)
+                except PermissionError as exc:
+                    raise SoundManagerError(
+                        "Audio file is busy (in use by playback); "
+                        "stop playback and try again",
+                        409,
+                    ) from exc
 
         with self._connect() as conn:
             conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))

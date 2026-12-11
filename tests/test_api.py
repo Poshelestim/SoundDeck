@@ -171,7 +171,7 @@ def test_delete_track_removes_from_queue(flask_client):
     assert flask_client.get("/api/queue").get_json()["queue"] == []
 
 
-def test_delete_non_current_track_does_not_skip(flask_client, monkeypatch):
+def test_delete_non_current_track_does_not_release(flask_client, monkeypatch):
     """Deleting a non-current track must not abort unrelated Discord playback.
     RU: Удаление не-текущего трека не должно прерывать чужое воспроизведение Discord.
     """
@@ -188,8 +188,9 @@ def test_delete_non_current_track_does_not_skip(flask_client, monkeypatch):
             "path": current["path"],
         }
     )
-    skip = MagicMock(return_value={"ok": True})
-    monkeypatch.setattr(app_module.bot, "skip", skip)
+    release = MagicMock(return_value={"ok": True})
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", release)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", MagicMock())
     monkeypatch.setattr(
         app_module.bot,
         "status",
@@ -204,13 +205,13 @@ def test_delete_non_current_track_does_not_skip(flask_client, monkeypatch):
 
     res = flask_client.delete(f"/api/tracks/{other['id']}")
     assert res.status_code == 200
-    assert skip.call_count == 0
+    assert release.call_count == 0
     assert app_module.queue.snapshot()["nowPlaying"]["trackId"] == current["id"]
 
 
-def test_delete_current_playing_track_skips(flask_client, monkeypatch):
-    """Deleting the currently playing track should call bot.skip().
-    RU: Удаление текущего играющего трека должно вызывать bot.skip().
+def test_delete_current_playing_track_releases(flask_client, monkeypatch):
+    """Deleting the currently playing track should call release_current_for_delete.
+    RU: Удаление текущего играющего трека должно вызывать release_current_for_delete.
     """
     import app as app_module
 
@@ -224,8 +225,17 @@ def test_delete_current_playing_track_skips(flask_client, monkeypatch):
             "path": track["path"],
         }
     )
-    skip = MagicMock(return_value={"ok": True})
-    monkeypatch.setattr(app_module.bot, "skip", skip)
+
+    def _release(track_id: str):
+        """Simulate release clearing nowPlaying for the deleted id.
+        RU: Симулирует release, сбрасывающий nowPlaying для удаляемого id.
+        """
+        app_module.queue.remove_track(track_id)
+        return {"ok": True}
+
+    release = MagicMock(side_effect=_release)
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", release)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", MagicMock())
     monkeypatch.setattr(
         app_module.bot,
         "status",
@@ -240,13 +250,14 @@ def test_delete_current_playing_track_skips(flask_client, monkeypatch):
 
     res = flask_client.delete(f"/api/tracks/{track['id']}")
     assert res.status_code == 200
-    assert skip.call_count == 1
+    assert release.call_count == 1
+    assert release.call_args.args[0] == track["id"]
     assert app_module.queue.snapshot()["nowPlaying"] is None
 
 
-def test_delete_current_paused_track_skips(flask_client, monkeypatch):
-    """Deleting the current paused track should also call bot.skip()/stop path.
-    RU: Удаление текущего трека на паузе тоже должно вызвать bot.skip().
+def test_delete_current_paused_track_releases(flask_client, monkeypatch):
+    """Deleting the current paused track should also call release_current_for_delete.
+    RU: Удаление текущего трека на паузе тоже должно вызвать release_current_for_delete.
     """
     import app as app_module
 
@@ -260,8 +271,17 @@ def test_delete_current_paused_track_skips(flask_client, monkeypatch):
             "path": track["path"],
         }
     )
-    skip = MagicMock(return_value={"ok": True})
-    monkeypatch.setattr(app_module.bot, "skip", skip)
+
+    def _release(track_id: str):
+        """Simulate release clearing nowPlaying for a paused current track.
+        RU: Симулирует release, сбрасывающий nowPlaying для текущего трека на паузе.
+        """
+        app_module.queue.remove_track(track_id)
+        return {"ok": True}
+
+    release = MagicMock(side_effect=_release)
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", release)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", MagicMock())
     monkeypatch.setattr(
         app_module.bot,
         "status",
@@ -276,13 +296,13 @@ def test_delete_current_paused_track_skips(flask_client, monkeypatch):
 
     res = flask_client.delete(f"/api/tracks/{track['id']}")
     assert res.status_code == 200
-    assert skip.call_count == 1
+    assert release.call_count == 1
     assert app_module.queue.snapshot()["nowPlaying"] is None
 
 
-def test_delete_unlink_failure_keeps_track_in_library(flask_client, monkeypatch):
-    """API delete must not drop the library row when unlink fails with PermissionError.
-    RU: API delete не должен убирать строку библиотеки, если unlink падает с PermissionError.
+def test_delete_unlink_failure_returns_json_error(flask_client, monkeypatch):
+    """Bug 1: API delete returns JSON {"ok": false, "error": ...} on PermissionError (not HTML 500).
+    RU: Баг 1: API delete возвращает JSON {"ok": false, "error": ...} при PermissionError (не HTML 500).
     """
     track = _upload(flask_client, nickname="Locked").get_json()["track"]
     track_id = track["id"]
@@ -296,14 +316,107 @@ def test_delete_unlink_failure_keeps_track_in_library(flask_client, monkeypatch)
     monkeypatch.setattr(Path, "unlink", _locked_unlink)
     monkeypatch.setattr("time.sleep", lambda _s: None)
 
-    # Flask TESTING re-raises; assert failure leaves library consistent.
-    # RU: Flask TESTING пробрасывает исключение; проверяем согласованность библиотеки.
-    with pytest.raises(PermissionError):
-        flask_client.delete(f"/api/tracks/{track_id}")
+    res = flask_client.delete(f"/api/tracks/{track_id}")
+    assert res.status_code == 409
+    body = res.get_json()
+    assert body["ok"] is False
+    assert "busy" in body["error"].lower()
 
     listed = flask_client.get("/api/tracks").get_json()["tracks"]
     assert any(t["id"] == track_id for t in listed)
     assert Path(track["path"]).exists()
+
+
+def test_rename_updates_queue_and_now_playing_titles(flask_client):
+    """Bug 3: renaming a track refreshes title snapshots in queue and nowPlaying.
+    RU: Баг 3: переименование трека обновляет снимки title в очереди и nowPlaying.
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="OldName").get_json()["track"]
+    flask_client.post("/api/queue", json={"trackId": track["id"]})
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": track["id"],
+            "title": "OldName",
+            "filename": track["filename"],
+            "path": track["path"],
+        }
+    )
+
+    renamed = flask_client.patch(
+        f"/api/tracks/{track['id']}",
+        json={"nickname": "NewName"},
+    )
+    assert renamed.status_code == 200
+    assert renamed.get_json()["track"]["nickname"] == "NewName"
+
+    snap = flask_client.get("/api/queue").get_json()
+    assert snap["nowPlaying"]["title"] == "NewName"
+    assert snap["queue"][0]["title"] == "NewName"
+
+
+def test_delete_current_track_releases_before_unlink(flask_client, monkeypatch):
+    """Bug 4: deleting the current track must release (wait) before sounds.delete_track.
+    RU: Баг 4: удаление текущего трека должно сделать release (с ожиданием) до delete_track.
+    """
+    import app as app_module
+
+    track = _upload(flask_client, nickname="Playing").get_json()["track"]
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": track["id"],
+            "title": track["nickname"],
+            "filename": track["filename"],
+            "path": track["path"],
+        }
+    )
+
+    order: list[str] = []
+    real_delete = app_module.sounds.delete_track
+
+    def _release(track_id: str):
+        """Record release ordering relative to delete_track and clear queue.
+        RU: Фиксирует порядок release относительно delete_track и очищает очередь.
+        """
+        order.append("release")
+        app_module.queue.remove_track(track_id)
+        return {"connected": True, "playing": False, "paused": False}
+
+    def _delete(track_id: str):
+        """Wrap delete_track to record ordering relative to release.
+        RU: Оборачивает delete_track, чтобы зафиксировать порядок относительно release.
+        """
+        order.append("delete")
+        return real_delete(track_id)
+
+    def _nudge():
+        """Record post-unlink playback nudge.
+        RU: Фиксирует nudge воспроизведения после unlink.
+        """
+        order.append("nudge")
+
+    monkeypatch.setattr(
+        app_module.bot,
+        "status",
+        MagicMock(
+            return_value={
+                "connected": True,
+                "playing": True,
+                "paused": False,
+            }
+        ),
+    )
+    monkeypatch.setattr(app_module.bot, "release_current_for_delete", _release)
+    monkeypatch.setattr(app_module.bot, "nudge_playback", _nudge)
+    monkeypatch.setattr(app_module.sounds, "delete_track", _delete)
+
+    res = flask_client.delete(f"/api/tracks/{track['id']}")
+    assert res.status_code == 200
+    assert order == ["release", "delete", "nudge"]
+    assert flask_client.get("/api/queue").get_json()["nowPlaying"] is None
 
 
 def test_discord_status_without_token(flask_client):

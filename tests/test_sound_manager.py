@@ -108,8 +108,8 @@ def test_delete_removes_db_and_file(sound_manager, sample_track):
 
 
 def test_delete_unlink_permission_error_keeps_db_row(sound_manager, sample_track, monkeypatch):
-    """If unlink raises PermissionError, the DB row must stay (no commit-without-file).
-    RU: Если unlink даёт PermissionError, строка БД должна остаться (без commit без файла).
+    """Bug 1 unit: busy-file unlink maps to SoundManagerError 409 and keeps the DB row.
+    RU: Юнит бага 1: занятый файл при unlink → SoundManagerError 409, строка БД сохраняется.
     """
     path = Path(sample_track["path"])
     assert path.exists()
@@ -124,8 +124,10 @@ def test_delete_unlink_permission_error_keeps_db_row(sound_manager, sample_track
     monkeypatch.setattr(Path, "unlink", _locked_unlink)
     monkeypatch.setattr("time.sleep", lambda _s: None)
 
-    with pytest.raises(PermissionError):
+    with pytest.raises(SoundManagerError) as exc:
         sound_manager.delete_track(track_id)
+    assert exc.value.status_code == 409
+    assert "busy" in exc.value.message.lower()
 
     # DB row and on-disk file remain consistent for a later retry.
     # RU: Строка БД и файл на диске остаются согласованными для повторной попытки.

@@ -55,6 +55,13 @@ class DiscordBotService:
         self._play_lock_loop: asyncio.AbstractEventLoop | None = None
         self._skip_requested = False
         self._stop_requested = False
+        # Hold auto-advance while delete waits for FFmpeg/after cleanup.
+        # RU: Блокирует авто-продвижение, пока delete ждёт очистку FFmpeg/after.
+        self._hold_advance = False
+        # Remember a queue wake missed while Stop kept _pump_queue gated.
+        # RU: Запоминает пробуждение очереди, пропущенное пока Stop блокировал _pump_queue.
+        self._wake_after_stop = False
+        self._playback_done: asyncio.Event | None = None
         self._error: str | None = None
 
         self.queue.add_listener(self._on_queue_change)
@@ -174,8 +181,16 @@ class DiscordBotService:
     def _on_queue_change(self) -> None:
         """Kick playback when the queue changes and the bot is idle in VC.
         RU: Запускает воспроизведение при изменении очереди, если бот в VC и простаивает.
+
+        While Stop gates the pump, remember the wake so enqueue is not lost.
+        RU: Пока Stop блокирует pump, запоминаем wake, чтобы enqueue не потерялся.
         """
         if not self.enabled or not self._loop or not self._ready.is_set():
+            return
+        if self._stop_requested:
+            self._wake_after_stop = True
+            return
+        if self._hold_advance:
             return
         if self._voice and self._voice.is_connected() and not self._voice.is_playing():
             asyncio.run_coroutine_threadsafe(self._pump_queue(), self._loop)
@@ -273,6 +288,34 @@ class DiscordBotService:
         """
         return self._run(self._stop())
 
+    def release_current_for_delete(self, track_id: str) -> dict[str, Any]:
+        """Remove track from queue, stop voice, wait for FFmpeg after; do not advance yet.
+        RU: Убирает трек из очереди, останавливает voice, ждёт FFmpeg after; пока не продвигает.
+
+        Used by DELETE so unlink runs only after the player releases the file, and so the
+        same trackId cannot be pumped again before the file is gone.
+        RU: Для DELETE: unlink только после отпускания файла плеером; тот же trackId
+        не сможет снова попасть в pump до удаления файла.
+        """
+        if not self.enabled or not self._loop:
+            self.queue.remove_track(track_id)
+            return self.status()
+        return self._run(self._release_current_for_delete(track_id))
+
+    def nudge_playback(self) -> None:
+        """Schedule a queue pump when connected, idle, and not held/stopped.
+        RU: Планирует pump очереди, если подключены, простаиваем и нет hold/stop.
+        """
+        if not self.enabled or not self._loop or not self._ready.is_set():
+            return
+        if self._stop_requested or self._hold_advance:
+            return
+        if not self._voice or not self._voice.is_connected():
+            return
+        if self._voice.is_playing() or self._voice.is_paused():
+            return
+        asyncio.run_coroutine_threadsafe(self._pump_queue(), self._loop)
+
     async def _join(self, guild_id: int, channel_id: int) -> dict[str, Any]:
         """Connect or move to the target voice channel, then pump the queue.
         RU: Подключается или переходит в целевой voice-канал, затем качает очередь.
@@ -320,6 +363,36 @@ class DiscordBotService:
         self._channel_id = None
         return self.status()
 
+    def _arm_playback_done(self) -> asyncio.Event:
+        """Create a fresh event signaled when after/_after_track finishes cleanup.
+        RU: Создаёт новый event, сигнализируемый когда after/_after_track завершит очистку.
+        """
+        event = asyncio.Event()
+        self._playback_done = event
+        return event
+
+    def _signal_playback_done(self) -> None:
+        """Mark the current playback-done wait as finished.
+        RU: Помечает текущее ожидание завершения playback как оконченное.
+        """
+        event = self._playback_done
+        if event is not None and not event.is_set():
+            event.set()
+
+    async def _wait_playback_done(
+        self, event: asyncio.Event, timeout: float = 10.0
+    ) -> None:
+        """Await FFmpeg/after cleanup (or timeout so deletes cannot hang forever).
+        RU: Ждёт очистку FFmpeg/after (или таймаут, чтобы delete не завис навсегда).
+        """
+        try:
+            await asyncio.wait_for(event.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            logger.warning("Timed out waiting for Discord playback cleanup")
+        finally:
+            if self._playback_done is event:
+                self._playback_done = None
+
     async def _skip(self) -> dict[str, Any]:
         """Request skip: stop current audio or pump next if idle.
         RU: Запрос skip: останавливает текущее аудио или качает следующее, если простаивает.
@@ -331,16 +404,44 @@ class DiscordBotService:
             await self._pump_queue()
         return self.status()
 
+    async def _release_current_for_delete(self, track_id: str) -> dict[str, Any]:
+        """Drop trackId from queue/nowPlaying, stop voice, wait for after; no advance.
+        RU: Убирает trackId из очереди/nowPlaying, stop voice, ждёт after; без продвижения.
+
+        Removing first prevents a double-pump from reopening the same file before unlink.
+        RU: Удаление сначала не даёт double-pump снова открыть тот же файл до unlink.
+        """
+        self.queue.remove_track(track_id)
+
+        if self._voice and self._voice.is_connected() and (
+            self._voice.is_playing() or self._voice.is_paused()
+        ):
+            self._hold_advance = True
+            done = self._arm_playback_done()
+            try:
+                self._voice.stop()
+                await self._wait_playback_done(done)
+            finally:
+                self._hold_advance = False
+                # Belt-and-suspenders if after never ran (mocks / odd clients).
+                # RU: На всякий случай, если after не вызвали (моки / странные клиенты).
+                now = self.queue.snapshot().get("nowPlaying")
+                if now and now.get("trackId") == track_id:
+                    self.queue.clear_now_playing()
+                self._signal_playback_done()
+        return self.status()
+
     async def _stop(self) -> dict[str, Any]:
         """Stop audio, clear queue, and prevent auto-advance.
         RU: Останавливает аудио, очищает очередь и запрещает авто-продвижение.
         """
         self._stop_requested = True
+        self._wake_after_stop = False
         self.queue.clear(clear_now_playing=True)
         if self._voice and (self._voice.is_playing() or self._voice.is_paused()):
             self._voice.stop()
-            # `_after_track` clears `_stop_requested` so it does not auto-advance.
-            # RU: `_after_track` сбросит `_stop_requested`, чтобы не было авто-продвижения.
+            # `_after_track` clears `_stop_requested` and may wake a later enqueue.
+            # RU: `_after_track` сбросит `_stop_requested` и может разбудить поздний enqueue.
         else:
             self._stop_requested = False
         self.queue.clear_now_playing()
@@ -352,6 +453,11 @@ class DiscordBotService:
         """
         async with self._ensure_play_lock():
             if self._stop_requested:
+                # Enqueue during Stop: remember to pump once stop clears.
+                # RU: Enqueue во время Stop: запомнить pump, когда stop снимется.
+                self._wake_after_stop = True
+                return
+            if self._hold_advance:
                 return
             if not self._voice or not self._voice.is_connected():
                 return
@@ -395,20 +501,41 @@ class DiscordBotService:
         """After a track ends or is skipped, optionally pump the next item.
         RU: После конца или skip трека при необходимости качает следующий элемент.
         """
-        self.queue.clear_now_playing()
-        if self._stop_requested:
-            self._stop_requested = False
-            return
-        # Whether skip or natural end — advance.
-        # RU: И при skip, и при естественном конце — продвигаем очередь.
-        self._skip_requested = False
-        await self._pump_queue()
+        try:
+            self.queue.clear_now_playing()
+            if self._hold_advance:
+                # Delete/release path waits here; caller unlinks then nudges playback.
+                # RU: Путь delete/release ждёт здесь; вызывающий делает unlink и nudge.
+                self._skip_requested = False
+                return
+            if self._stop_requested:
+                self._stop_requested = False
+                # Stop→enqueue race: pump if a wake was recorded or items remain.
+                # RU: Гонка Stop→enqueue: качаем, если был wake или остались элементы.
+                wake = self._wake_after_stop or self.queue.has_pending()
+                self._wake_after_stop = False
+                if wake:
+                    await self._pump_queue()
+                return
+            # Whether skip or natural end — advance.
+            # RU: И при skip, и при естественном конце — продвигаем очередь.
+            self._skip_requested = False
+            await self._pump_queue()
+        finally:
+            self._signal_playback_done()
 
 
 def _optional_int(value: str | None) -> int | None:
-    """Parse an optional integer env value; blank becomes None.
-    RU: Парсит необязательное целое из env; пустое значение → None.
+    """Parse an optional integer env value; blank/invalid become None (warn).
+    RU: Парсит необязательное целое из env; пустое/некорректное → None (с предупреждением).
     """
     if value is None or str(value).strip() == "":
         return None
-    return int(value)
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        logger.warning(
+            "Ignoring invalid Discord integer env value %r (treating as unset)",
+            value,
+        )
+        return None
