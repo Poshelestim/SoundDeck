@@ -487,6 +487,12 @@
             </label>
             <p class="hint" style="margin:6px 0 0;">Когда pending пуст (после конца трека, Clear или включения) — случайные треки до лимита (15). Учитывает выбранные теги фильтра; пустой фильтр = вся библиотека.</p>
             <p id="auto-fill-tags-hint" class="hint" style="margin:4px 0 0;" hidden></p>
+            <!-- Process restart (SOU-24): localhost + SOUNDDECK_WATCHDOG; queue clears.
+                 RU: Перезапуск процесса (SOU-24): localhost + SOUNDDECK_WATCHDOG; очередь сбрасывается. -->
+            <div class="row" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line);">
+              <button id="btn-restart" class="danger" type="button" title="Restart bot and server">Перезапуск</button>
+            </div>
+            <p class="hint" style="margin:6px 0 0;">Перезапускает Flask и Discord-бот (один процесс). Очередь и «сейчас играет» в памяти очистятся. Нужен запуск через <code>scripts/run_watchdog.py</code> или Docker Compose.</p>
           </div>
         </section>
 
@@ -1256,6 +1262,58 @@
         await api("/api/queue/clear", { method: "POST", body: "{}" });
         await refreshQueue();
       } catch (e) { toast(e.message, true); }
+    };
+
+    /**
+     * POST /api/system/restart then poll until the server answers again (SOU-24).
+     * RU: POST /api/system/restart, затем poll, пока сервер снова ответит (SOU-24).
+     * Confirms that in-memory queue / nowPlaying will clear on relaunch.
+     * RU: Подтверждает, что очередь / nowPlaying в памяти сбросятся при relaunch.
+     */
+    async function waitForServerBack(timeoutMs = 45000, intervalMs = 500) {
+      const start = Date.now();
+      while (Date.now() - start < timeoutMs) {
+        await new Promise((r) => setTimeout(r, intervalMs));
+        try {
+          const res = await fetch("/api/discord/status", { cache: "no-store" });
+          if (res.ok) return true;
+        } catch (_) {
+          // Still down — keep polling. / Ещё лежит — продолжаем poll.
+        }
+      }
+      return false;
+    }
+
+    document.getElementById("btn-restart").onclick = async () => {
+      const btn = document.getElementById("btn-restart");
+      if (
+        !confirm(
+          "Перезапустить бот и сервер?\n\nОчередь и «сейчас играет» в памяти будут очищены."
+        )
+      ) {
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const data = await api("/api/system/restart", {
+          method: "POST",
+          body: "{}",
+        });
+        toast(data.messageRu || data.message || "Перезапуск…");
+        const back = await waitForServerBack();
+        if (back) {
+          toast("Сервер снова онлайн — обновляю…");
+          window.location.reload();
+        } else {
+          toast(
+            "Сервер не ответил после перезапуска. Запустите снова (watchdog / Compose).",
+            true
+          );
+        }
+      } catch (e) {
+        toast(e.message, true);
+        btn.disabled = false;
+      }
     };
 
     /**
