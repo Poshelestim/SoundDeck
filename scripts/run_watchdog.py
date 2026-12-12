@@ -41,8 +41,13 @@ RELAUNCH_DELAY_SEC = 0.5
 
 
 def build_child_env(base: dict[str, str] | None = None) -> dict[str, str]:
-    """Copy env and mark the child as watchdog-managed.
-    RU: Копирует env и помечает ребёнка как управляемого watchdog.
+    """Copy env and mark the child as watchdog-managed (``SOUNDDECK_WATCHDOG=1``).
+    RU: Копирует env и помечает ребёнка как управляемого watchdog (``SOUNDDECK_WATCHDOG=1``).
+
+    Arms ``POST /api/system/restart`` inside the child. Always overwrites the
+    flag so a stale ``0`` in the parent shell cannot disarm relaunch.
+    RU: Вооружает ``POST /api/system/restart`` в ребёнке. Всегда перезаписывает
+    флаг, чтобы stale ``0`` в parent shell не разоружил relaunch.
     """
     env = dict(base if base is not None else os.environ)
     env[ENV_WATCHDOG] = "1"
@@ -59,8 +64,10 @@ def run_once(
     """Spawn ``app.py`` once and return its exit code.
     RU: Один раз запускает ``app.py`` и возвращает код выхода.
 
-    ``popen`` is injectable for unit tests.
-    RU: ``popen`` подменяется в unit-тестах.
+    Runs ``{python} app.py`` under ``cwd`` (repo root by default) with a
+    watchdog-armed env. ``popen`` is injectable for unit tests (no real child).
+    RU: Запускает ``{python} app.py`` в ``cwd`` (по умолчанию корень репо) с
+    env, вооружённым watchdog. ``popen`` подменяется в unit-тестах (без реального ребёнка).
     """
     exe = python or sys.executable
     workdir = cwd or _ROOT
@@ -82,10 +89,14 @@ def watch_loop(
     """Relaunch while the child exits with ``RESTART_EXIT_CODE``.
     RU: Перезапускает, пока ребёнок выходит с ``RESTART_EXIT_CODE``.
 
-    Returns the final non-restart exit code (or 0 if stopped by max_restarts).
+    Any other exit code stops the loop and is returned (including 0 = clean stop).
+    Between relaunches sleeps ``RELAUNCH_DELAY_SEC`` so the Flask port can release.
     ``max_restarts`` limits relaunch count (None = unlimited); useful in tests.
-    RU: Возвращает финальный non-restart код (или 0 при стопе по max_restarts).
+    ``run_once_fn`` / ``sleep_fn`` are injectable for hermetic unit tests.
+    RU: Любой другой код останавливает цикл и возвращается (включая 0 = чистый стоп).
+    Между relaunch спит ``RELAUNCH_DELAY_SEC``, чтобы порт Flask освободился.
     ``max_restarts`` ограничивает число relaunch (None = без лимита); удобно в тестах.
+    ``run_once_fn`` / ``sleep_fn`` подменяются для герметичных unit-тестов.
     """
     relaunches = 0
     while True:
@@ -106,6 +117,11 @@ def watch_loop(
 def main(argv: list[str] | None = None) -> int:
     """CLI entry: run the watchdog loop until a non-restart exit.
     RU: CLI: крутит watchdog-цикл до non-restart выхода.
+
+    Prefer ``python scripts/run_watchdog.py`` over bare ``python app.py`` when
+    the UI **Перезапуск** button should bring the process back.
+    RU: Предпочтительнее ``python scripts/run_watchdog.py``, чем голый
+    ``python app.py``, если кнопка UI **Перезапуск** должна поднять процесс снова.
     """
     _ = argv  # reserved for future flags / зарезервировано под флаги
     print(

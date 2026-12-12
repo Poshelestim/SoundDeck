@@ -701,17 +701,43 @@ def _register_routes(flask_app: Flask) -> None:
         """Exit so a watchdog / Docker restart policy can relaunch the process (SOU-24).
         RU: Выход, чтобы watchdog / Docker restart policy подняли процесс снова (SOU-24).
 
-        Localhost-only when bound to loopback (no ``X-Forwarded-For`` trust). If
-        ``FLASK_HOST`` is ``0.0.0.0``/``::`` (Docker), any API client may restart —
-        same trust as the rest of the unauthenticated API.
-        Requires ``SOUNDDECK_WATCHDOG=1`` (set by ``scripts/run_watchdog.py`` or Compose).
-        In-memory queue and nowPlaying are cleared on relaunch — documented in the body.
-        RU: Только localhost при bind на loopback (без доверия ``X-Forwarded-For``). Если
-        ``FLASK_HOST`` = ``0.0.0.0``/``::`` (Docker), любой клиент API может restart —
-        та же модель доверия, что у остального API без auth.
-        Нужен ``SOUNDDECK_WATCHDOG=1`` (ставит ``scripts/run_watchdog.py`` или Compose).
-        Очередь и nowPlaying в памяти сбрасываются при relaunch — указано в теле ответа.
+        Prefer outer relaunch over fragile in-process restart. Body is unused.
+        ACL uses ``request.remote_addr`` only (no ``X-Forwarded-For`` trust):
+          - loopback bind (default ``FLASK_HOST=127.0.0.1``) → loopback clients only
+          - open bind (``0.0.0.0`` / ``::``, Docker) → any API client (same trust as
+            the rest of the unauthenticated API)
+        Must be armed with ``SOUNDDECK_WATCHDOG=1`` (``scripts/run_watchdog.py`` or
+        Compose). Bare ``python app.py`` without the flag → 503 (does not exit).
+
+        Responses:
+          - 200 ``{ok, restarting, queueClearedOnRestart, message, messageRu}`` then
+            delayed ``os._exit(75)`` so the HTTP response can flush
+          - 403 ``restart_forbidden`` — non-loopback client on loopback bind
+          - 503 ``restart_unavailable`` — watchdog flag not set
+
+        In-memory queue and nowPlaying are always empty after relaunch; SQLite
+        library + uploads survive.
+
+        RU: Предпочтительнее внешний relaunch, не хрупкий in-process restart.
+        Тело запроса не используется. ACL только по ``request.remote_addr``
+        (без доверия ``X-Forwarded-For``):
+          - bind на loopback (default ``FLASK_HOST=127.0.0.1``) → только localhost
+          - открытый bind (``0.0.0.0`` / ``::``, Docker) → любой клиент API
+            (как остальной API без auth)
+        Нужен ``SOUNDDECK_WATCHDOG=1`` (``scripts/run_watchdog.py`` или Compose).
+        Голый ``python app.py`` без флага → 503 (процесс не выходит).
+
+        Ответы:
+          - 200 ``{ok, restarting, queueClearedOnRestart, message, messageRu}``,
+            затем отложенный ``os._exit(75)``, чтобы HTTP-ответ успел уйти
+          - 403 ``restart_forbidden`` — не-loopback клиент при loopback bind
+          - 503 ``restart_unavailable`` — флаг watchdog не задан
+
+        Очередь и nowPlaying в памяти после relaunch всегда пусты; SQLite-
+        библиотека и uploads сохраняются.
         """
+        # Bind host is snapshotted at create_app from FLASK_HOST (Docker sets 0.0.0.0).
+        # RU: Host bind снимается в create_app из FLASK_HOST (Docker ставит 0.0.0.0).
         bind_host = flask_app.config.get("SOUNDDECK_BIND_HOST")
         if not client_may_restart(request.remote_addr, bind_host):
             return _error(
@@ -720,6 +746,8 @@ def _register_routes(flask_app: Flask) -> None:
                 code="restart_forbidden",
             )
         if not restart_armed():
+            # Safe failure: refuse to kill a process nothing will relaunch.
+            # RU: Безопасный отказ: не убивать процесс, который никто не поднимет.
             return _error(
                 f"Restart unavailable: set {ENV_WATCHDOG}=1 via "
                 "scripts/run_watchdog.py or Docker Compose",
@@ -733,6 +761,8 @@ def _register_routes(flask_app: Flask) -> None:
             {
                 "ok": True,
                 "restarting": True,
+                # Documented contract for UI/operators — queue is process-local RAM.
+                # RU: Контракт для UI/операторов — очередь в RAM процесса.
                 "queueClearedOnRestart": True,
                 "message": (
                     "Restarting: in-memory queue and nowPlaying will be empty "

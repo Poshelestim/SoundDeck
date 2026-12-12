@@ -37,15 +37,21 @@ from restart_control import (
     ],
 )
 def test_is_loopback_addr(addr, expected):
-    """Loopback detection covers IPv4/IPv6 and rejects LAN/Docker bridge.
-    RU: Loopback покрывает IPv4/IPv6 и отклоняет LAN/Docker bridge.
+    """Loopback detection covers IPv4/IPv6/localhost and rejects LAN/Docker bridge.
+    RU: Loopback покрывает IPv4/IPv6/localhost и отклоняет LAN/Docker bridge.
+
+    Guards the localhost-only restart ACL (no X-Forwarded-For trust).
+    RU: Защищает ACL restart «только localhost» (без доверия X-Forwarded-For).
     """
     assert is_loopback_addr(addr) is expected
 
 
 def test_bind_host_and_client_may_restart():
-    """Non-local clients allowed only when Flask bind is 0.0.0.0/::.
-    RU: Нелокальные клиенты только при bind Flask на 0.0.0.0/::.
+    """Non-local clients allowed only when Flask bind is 0.0.0.0/:: (Docker).
+    RU: Нелокальные клиенты только при bind Flask на 0.0.0.0/:: (Docker).
+
+    Loopback clients always pass; LAN clients fail on 127.0.0.1 bind.
+    RU: Loopback-клиенты всегда проходят; LAN на bind 127.0.0.1 — нет.
     """
     assert bind_host_is_nonlocal("0.0.0.0") is True
     assert bind_host_is_nonlocal("::") is True
@@ -98,8 +104,11 @@ def test_schedule_process_exit_calls_exit_fn(monkeypatch):
 
 
 def test_api_restart_forbidden_non_loopback(flask_client, monkeypatch):
-    """POST /api/system/restart → 403 when remote_addr is not loopback (loopback bind).
-    RU: POST /api/system/restart → 403, если remote_addr не loopback (loopback bind).
+    """POST /api/system/restart → 403 + restart_forbidden for non-loopback remote.
+    RU: POST /api/system/restart → 403 + restart_forbidden для non-loopback remote.
+
+    Default test bind is loopback (FLASK_HOST unset → 127.0.0.1).
+    RU: В тестах bind по умолчанию loopback (FLASK_HOST не задан → 127.0.0.1).
     """
     monkeypatch.setenv(ENV_WATCHDOG, "1")
     res = flask_client.post(
@@ -115,6 +124,9 @@ def test_api_restart_forbidden_non_loopback(flask_client, monkeypatch):
 def test_api_restart_unavailable_without_watchdog(flask_client, monkeypatch):
     """Without SOUNDDECK_WATCHDOG, localhost restart returns 503 (safe failure).
     RU: Без SOUNDDECK_WATCHDOG localhost restart → 503 (безопасный отказ).
+
+    Must not schedule process exit when nothing will relaunch the child.
+    RU: Не должен планировать exit процесса, если никто не поднимет ребёнка.
     """
     monkeypatch.delenv(ENV_WATCHDOG, raising=False)
     res = flask_client.post(
@@ -129,8 +141,11 @@ def test_api_restart_unavailable_without_watchdog(flask_client, monkeypatch):
 
 
 def test_api_restart_schedules_exit(flask_client, monkeypatch):
-    """Armed localhost POST returns ok and schedules exit (mocked).
-    RU: Armed localhost POST возвращает ok и планирует exit (с моком).
+    """Armed localhost POST returns ok + queueClearedOnRestart and schedules exit.
+    RU: Armed localhost POST возвращает ok + queueClearedOnRestart и планирует exit.
+
+    schedule_process_exit is mocked so pytest itself is not killed.
+    RU: schedule_process_exit замокан, чтобы pytest сам не убивался.
     """
     monkeypatch.setenv(ENV_WATCHDOG, "1")
     calls: list[dict] = []
@@ -222,6 +237,9 @@ def test_create_app_clears_in_memory_queue(tmp_library, wav_file_storage):
 def test_ui_exposes_restart_controls(flask_client):
     """Index HTML wires Перезапуск → POST /api/system/restart with queue warning.
     RU: Index HTML вяжет «Перезапуск» → POST /api/system/restart с предупреждением об очереди.
+
+    Also asserts waitForServerBack poll helper and watchdog hint copy.
+    RU: Также проверяет poll-хелпер waitForServerBack и текст про watchdog.
     """
     html = flask_client.get("/").get_data(as_text=True)
     assert 'id="btn-restart"' in html
