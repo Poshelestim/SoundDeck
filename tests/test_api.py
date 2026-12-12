@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from app import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from tests.helpers import make_wav_bytes
 
 
@@ -218,6 +219,78 @@ def test_list_tracks_filter_and_sort(flask_client):
     bad = flask_client.get("/api/tracks?sort=nope")
     assert bad.status_code == 400
     assert "sort" in bad.get_json()["error"].lower()
+
+
+def test_list_tracks_pagination(flask_client):
+    """GET /api/tracks optional page/limit; omit → full list; filter/sort first.
+    RU: GET /api/tracks опциональные page/limit; без них — полный список; сначала фильтр/sort.
+    """
+    for name in ("A", "B", "C", "D", "E"):
+        _upload(flask_client, filename=f"{name}.wav", nickname=name, tags="sfx" if name != "E" else "meme")
+
+    # Omit page/limit → full list; total present; no page metadata.
+    # RU: Без page/limit → полный список; total есть; без page-метаданных.
+    full = flask_client.get("/api/tracks").get_json()
+    assert full["ok"] is True
+    assert full["total"] == 5
+    assert len(full["tracks"]) == 5
+    assert "page" not in full
+    assert "limit" not in full
+    assert "pages" not in full
+
+    # First page of 2.
+    # RU: Первая страница по 2.
+    page1 = flask_client.get("/api/tracks?page=1&limit=2").get_json()
+    assert page1["total"] == 5
+    assert page1["page"] == 1
+    assert page1["limit"] == 2
+    assert page1["pages"] == 3
+    assert [t["nickname"] for t in page1["tracks"]] == ["A", "B"]
+
+    # Middle / last pages; past-end → empty slice, same total.
+    # RU: Средняя / последняя; за концом → пустой срез, тот же total.
+    page2 = flask_client.get("/api/tracks?page=2&limit=2").get_json()
+    assert [t["nickname"] for t in page2["tracks"]] == ["C", "D"]
+    page3 = flask_client.get("/api/tracks?page=3&limit=2").get_json()
+    assert [t["nickname"] for t in page3["tracks"]] == ["E"]
+    past = flask_client.get("/api/tracks?page=9&limit=2").get_json()
+    assert past["tracks"] == []
+    assert past["total"] == 5
+    assert past["pages"] == 3
+
+    # limit alone → page defaults to 1; page alone → default limit.
+    # RU: только limit → page=1; только page → default limit.
+    only_limit = flask_client.get("/api/tracks?limit=2").get_json()
+    assert only_limit["page"] == 1
+    assert only_limit["limit"] == 2
+    assert [t["nickname"] for t in only_limit["tracks"]] == ["A", "B"]
+    only_page = flask_client.get("/api/tracks?page=1").get_json()
+    assert only_page["page"] == 1
+    assert only_page["limit"] == DEFAULT_PAGE_LIMIT
+    assert len(only_page["tracks"]) == 5
+
+    # Filter + sort apply before the page slice.
+    # RU: Фильтр + sort применяются до среза страницы.
+    combo = flask_client.get("/api/tracks?tag=sfx&sort=name&page=1&limit=2").get_json()
+    assert combo["total"] == 4
+    assert combo["pages"] == 2
+    assert combo["filterTags"] == ["sfx"]
+    assert combo["sort"] == "name"
+    assert [t["nickname"] for t in combo["tracks"]] == ["A", "B"]
+    combo2 = flask_client.get("/api/tracks?tag=sfx&sort=name&page=2&limit=2").get_json()
+    assert [t["nickname"] for t in combo2["tracks"]] == ["C", "D"]
+    # availableTags stays full-library under pagination.
+    # RU: availableTags остаётся по всей библиотеке при пагинации.
+    assert combo["availableTags"] == ["meme", "sfx"]
+
+    # Validation: non-positive / non-int / oversize limit.
+    # RU: Валидация: неположительные / не int / слишком большой limit.
+    assert flask_client.get("/api/tracks?page=0&limit=2").status_code == 400
+    assert flask_client.get("/api/tracks?page=1&limit=0").status_code == 400
+    assert flask_client.get("/api/tracks?page=abc&limit=2").status_code == 400
+    over = flask_client.get(f"/api/tracks?page=1&limit={MAX_PAGE_LIMIT + 1}")
+    assert over.status_code == 400
+    assert "limit" in over.get_json()["error"].lower()
 
 
 def test_queue_endpoints(flask_client):
