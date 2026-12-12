@@ -394,13 +394,14 @@ Highlights / кратко:
 |------|-------------------|
 | Tracks list | `GET /api/tracks` — optional `page`/`limit` (omit both → full list); always `total` |
 | Upload | `POST /api/tracks` — disk guard **507** `insufficient_disk`; duplicate SHA-256 **409** `duplicate_track`; loudness follows global `autoLoudness` |
+| Multi-select | `POST /api/queue/batch`, `POST /api/tracks/bulk-tags` (`mode`: `add`\|`replace`) |
 | Disk | `GET /api/disk` — free/total on uploads volume + `uploadAllowed` |
 | Settings | `GET`·`PATCH /api/settings` — LUFS, background rotate, auto-fill, **`autoLoudness`** (default on) |
 | Self-deaf | `POST /api/discord/self-deaf` — `{ "selfDeaf": true\|false }` (never self-mute) |
 | Restart | `POST /api/system/restart` — needs `SOUNDDECK_WATCHDOG=1`; exit **75** |
 | Upload max | `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited) |
 
-Open PRs (not on `main` yet — see API doc pending section): suggest-tags [#42](https://github.com/Poshelestim/SoundDeck/pull/42); multi-select [#41](https://github.com/Poshelestim/SoundDeck/pull/41) omitted until merge.
+Open PRs (not on `main` yet — see API doc pending section): suggest-tags [#42](https://github.com/Poshelestim/SoundDeck/pull/42).
 
 ## Hard limits / Жёсткие лимиты
 
