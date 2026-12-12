@@ -380,14 +380,60 @@ def test_queue_random_button_in_index(flask_client):
     """Queue panel exposes «Случайный» wired to POST /api/queue/random.
     RU: Панель очереди показывает «Случайный», привязанный к POST /api/queue/random.
 
-    Contract: button id, RU label, EN title tooltip, and fetch path in the handler.
-    RU: Контракт: id кнопки, RU-подпись, EN title-подсказка и путь fetch в обработчике.
+    Contract: button id, RU label, EN title tooltip, fetch path, and tags from filter chips.
+    RU: Контракт: id кнопки, RU-подпись, EN title, путь fetch и теги из чипов фильтра.
     """
     html = flask_client.get("/").data.decode("utf-8")
     assert 'id="btn-random"' in html
     assert "Случайный" in html
     assert 'title="Random"' in html
     assert '/api/queue/random' in html
+    # Random must send selectedFilterTags when a library tag filter is active.
+    # RU: Random должен слать selectedFilterTags, когда активен фильтр тегов библиотеки.
+    assert "selectedFilterTags" in html
+    assert 'JSON.stringify({ tags: selectedFilterTags.slice() })' in html
+
+
+def test_queue_random_respects_tag_filter(flask_client, monkeypatch):
+    """POST /api/queue/random OR-filters the pool by tags (JSON body or query).
+    RU: POST /api/queue/random OR-фильтрует пул по тегам (JSON-тело или query).
+    """
+    sfx = _upload(flask_client, filename="sfx.wav", nickname="Sfx", tags="sfx").get_json()["track"]
+    meme = _upload(flask_client, filename="meme.wav", nickname="Meme", tags="meme").get_json()["track"]
+    both = _upload(flask_client, filename="both.wav", nickname="Both", tags="sfx, meme").get_json()["track"]
+
+    seen: list[list[str]] = []
+
+    def _pick_first(seq):
+        """Record pool ids, return the first candidate.
+        RU: Запоминает id пула, возвращает первого кандидата.
+        """
+        seen.append([t["id"] for t in seq])
+        return seq[0]
+
+    monkeypatch.setattr("app.random.choice", _pick_first)
+
+    res = flask_client.post("/api/queue/random", json={"tags": ["sfx"]})
+    assert res.status_code == 201
+    body = res.get_json()
+    assert body["filterTags"] == ["sfx"]
+    assert body["item"]["trackId"] == sfx["id"]
+    assert set(seen[0]) == {sfx["id"], both["id"]}
+
+    # No match → 404 with filter-specific message (library itself is not empty).
+    # RU: Нет совпадений → 404 с сообщением про фильтр (библиотека сама не пуста).
+    miss = flask_client.post("/api/queue/random", json={"tags": ["missing"]})
+    assert miss.status_code == 404
+    assert miss.get_json()["error"] == "No tracks match the selected tags"
+
+    # Query param path (smoke / curl): same OR filter.
+    # RU: Путь через query (smoke / curl): тот же OR-фильтр.
+    seen.clear()
+    via_q = flask_client.post("/api/queue/random?tag=meme")
+    assert via_q.status_code == 201
+    assert set(seen[0]) == {meme["id"], both["id"]}
+    assert via_q.get_json()["filterTags"] == ["meme"]
+    assert via_q.get_json()["item"]["trackId"] == meme["id"]
 
 
 def test_delete_track_removes_from_queue(flask_client):
