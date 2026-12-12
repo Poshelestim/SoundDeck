@@ -12,6 +12,11 @@ from typing import Any
 
 ALLOWED_EXTENSIONS = {".mp3", ".wav", ".flac", ".m4a"}
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+# Per-track playback gain: 1.0 = 100%, up to 2.0 (200%) for quiet clips.
+# RU: Громкость трека: 1.0 = 100%, до 2.0 (200%) для тихих клипов.
+DEFAULT_TRACK_VOLUME = 1.0
+MIN_TRACK_VOLUME = 0.0
+MAX_TRACK_VOLUME = 2.0
 
 
 class SoundManagerError(Exception):
@@ -55,8 +60,8 @@ class SoundManager:
         return conn
 
     def _init_db(self) -> None:
-        """Create the tracks table if it does not exist yet.
-        RU: Создаёт таблицу tracks, если её ещё нет.
+        """Create the tracks table if needed; migrate volume onto older DBs.
+        RU: Создаёт таблицу tracks при необходимости; мигрирует volume на старых БД.
         """
         with self._connect() as conn:
             conn.execute(
@@ -68,11 +73,41 @@ class SoundManager:
                     original_name TEXT NOT NULL,
                     nickname TEXT NOT NULL,
                     tags TEXT NOT NULL DEFAULT '[]',
+                    volume REAL NOT NULL DEFAULT 1.0,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
                 """
             )
+            # Existing installs created tracks without volume — add it safely.
+            # RU: Старые установки создали tracks без volume — добавляем безопасно.
+            self._ensure_volume_column(conn)
             conn.commit()
+
+    def _ensure_volume_column(self, conn: sqlite3.Connection) -> None:
+        """ALTER TABLE ADD volume when upgrading a pre-volume SQLite schema.
+        RU: ALTER TABLE ADD volume при апгрейде схемы SQLite без volume.
+        """
+        cols = {
+            str(row[1])
+            for row in conn.execute("PRAGMA table_info(tracks)").fetchall()
+        }
+        if "volume" not in cols:
+            conn.execute(
+                "ALTER TABLE tracks ADD COLUMN volume REAL NOT NULL DEFAULT 1.0"
+            )
+
+    @staticmethod
+    def clamp_volume(raw: Any) -> float:
+        """Parse and clamp track volume into [0.0, 2.0] (0–200%).
+        RU: Парсит и ограничивает громкость трека в [0.0, 2.0] (0–200%).
+        """
+        try:
+            value = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise SoundManagerError("volume must be a number", 400) from exc
+        if value != value:  # NaN
+            raise SoundManagerError("volume must be a number", 400)
+        return max(MIN_TRACK_VOLUME, min(MAX_TRACK_VOLUME, value))
 
     def _next_index(self, conn: sqlite3.Connection) -> int:
         """Allocate the next monotonic library index.
@@ -86,12 +121,19 @@ class SoundManager:
         RU: Преобразует строку БД в словарь трека для API.
         """
         tags = json.loads(row["tags"] or "[]")
+        # Older rows / defensive default before migration — treat missing as 100%.
+        # RU: Старые строки / защита до миграции — отсутствие volume = 100%.
+        try:
+            volume = float(row["volume"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            volume = DEFAULT_TRACK_VOLUME
         return {
             "id": row["id"],
             "index": row["idx"],
             "originalName": row["original_name"],
             "nickname": row["nickname"],
             "tags": tags,
+            "volume": volume,
             "filename": row["filename"],
             "title": row["nickname"],
             "url": f"/media/{row['filename']}",
@@ -161,8 +203,10 @@ class SoundManager:
                 idx = self._next_index(conn)
                 conn.execute(
                     """
-                    INSERT INTO tracks (id, idx, filename, original_name, nickname, tags)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO tracks (
+                        id, idx, filename, original_name, nickname, tags, volume
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         track_id,
@@ -171,6 +215,7 @@ class SoundManager:
                         original_name,
                         display_name,
                         json.dumps(tag_list, ensure_ascii=False),
+                        DEFAULT_TRACK_VOLUME,
                     ),
                 )
                 conn.commit()
@@ -213,6 +258,23 @@ class SoundManager:
             cur = conn.execute(
                 "UPDATE tracks SET tags = ? WHERE id = ?",
                 (json.dumps(tag_list, ensure_ascii=False), track_id),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                raise SoundManagerError("Track not found", 404)
+        track = self.get_track(track_id)
+        assert track is not None
+        return track
+
+    def update_volume(self, track_id: str, volume: Any) -> dict[str, Any]:
+        """Set per-track playback volume (clamped 0.0–2.0).
+        RU: Задаёт громкость трека (ограничение 0.0–2.0).
+        """
+        clamped = self.clamp_volume(volume)
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE tracks SET volume = ? WHERE id = ?",
+                (clamped, track_id),
             )
             conn.commit()
             if cur.rowcount == 0:

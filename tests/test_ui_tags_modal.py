@@ -55,6 +55,12 @@ def test_asktext_modal_markup_and_handlers(flask_client):
     )
     assert 'JSON.stringify({ nickname: next })' in html
     assert 'JSON.stringify({ tags: nextTags })' in html
+    # Per-track volume slider PATCHes { volume } and clamps browser preview to 0–1.
+    # RU: Слайдер громкости трека шлёт PATCH { volume } и клипует превью браузера до 0–1.
+    assert 'data-act="volume"' in html
+    assert 'JSON.stringify({ volume: next })' in html
+    assert "preview.volume = Math.min(1, clampVolume(t.volume))" in html
+    assert "function clampVolume" in html
 
 
 def test_api_helper_merges_json_content_type_header(flask_client):

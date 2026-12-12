@@ -126,15 +126,17 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.patch("/api/tracks/<track_id>")
     def api_update_track(track_id: str):
-        """Update track nickname and/or tags via JSON body.
-        RU: Обновляет никнейм и/или теги трека через JSON-тело.
+        """Update track nickname, tags, and/or volume via JSON body.
+        RU: Обновляет никнейм, теги и/или громкость трека через JSON-тело.
 
         Nickname changes also refresh matching queue/nowPlaying title snapshots.
+        Volume changes refresh volume snapshots on queued/nowPlaying items.
         RU: Смена никнейма также обновляет снимки title в очереди/nowPlaying.
+        Смена громкости обновляет снимки volume у элементов очереди/nowPlaying.
         """
         data = request.get_json(silent=True) or {}
-        if "nickname" not in data and "tags" not in data:
-            return _error("nickname or tags is required")
+        if "nickname" not in data and "tags" not in data and "volume" not in data:
+            return _error("nickname, tags, or volume is required")
         track = None
         if "nickname" in data:
             track = sounds.rename_track(track_id, data.get("nickname"))
@@ -144,6 +146,9 @@ def _register_routes(flask_app: Flask) -> None:
             )
         if "tags" in data:
             track = sounds.update_tags(track_id, _parse_tags(data.get("tags")))
+        if "volume" in data:
+            track = sounds.update_volume(track_id, data.get("volume"))
+            queue.update_track_volume(track_id, track["volume"])
         return jsonify({"ok": True, "track": track})
 
     @flask_app.delete("/api/tracks/<track_id>")

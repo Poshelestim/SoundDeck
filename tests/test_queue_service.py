@@ -4,10 +4,12 @@ RU: Юнит-тесты QueueService в памяти.
 
 from __future__ import annotations
 
+import pytest
+
 from queue_service import QueueService
 
 
-def _track(track_id: str = "t1", title: str = "One") -> dict:
+def _track(track_id: str = "t1", title: str = "One", volume: float = 1.0) -> dict:
     """Build a minimal track dict for enqueue helpers.
     RU: Собирает минимальный словарь трека для хелперов enqueue.
     """
@@ -17,6 +19,7 @@ def _track(track_id: str = "t1", title: str = "One") -> dict:
         "filename": f"{track_id}.wav",
         "path": f"/tmp/{track_id}.wav",
         "url": f"/media/{track_id}.wav",
+        "volume": volume,
     }
 
 
@@ -31,6 +34,31 @@ def test_enqueue_and_snapshot(queue_service: QueueService):
     assert snap["queue"][0]["itemId"] == item["itemId"]
     assert snap["queue"][0]["title"] == "One"
     assert snap["queue"][0]["trackId"] == "t1"
+    assert snap["queue"][0]["volume"] == 1.0
+
+
+def test_update_track_volume(queue_service: QueueService):
+    """update_track_volume refreshes queued and nowPlaying volume snapshots.
+    RU: update_track_volume обновляет снимки volume в очереди и nowPlaying.
+    """
+    queue_service.enqueue(_track("a", "A", volume=1.0))
+    queue_service.enqueue(_track("b", "B", volume=1.0))
+    queue_service.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": "a",
+            "title": "A",
+            "filename": "a.wav",
+            "path": "/tmp/a.wav",
+            "volume": 1.0,
+        }
+    )
+    updated = queue_service.update_track_volume("a", 0.4)
+    assert updated == 2
+    snap = queue_service.snapshot()
+    assert snap["nowPlaying"]["volume"] == pytest.approx(0.4)
+    assert snap["queue"][0]["volume"] == pytest.approx(0.4)
+    assert snap["queue"][1]["volume"] == 1.0
 
 
 def test_remove_and_clear(queue_service: QueueService):

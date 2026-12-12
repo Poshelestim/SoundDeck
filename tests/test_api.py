@@ -62,10 +62,12 @@ def test_tracks_crud_and_media(flask_client):
     track = body["track"]
     assert track["nickname"] == "Alpha"
     assert track["tags"] == ["one", "two"]
+    assert track["volume"] == 1.0
     track_id = track["id"]
 
     listed = flask_client.get("/api/tracks").get_json()["tracks"]
     assert len(listed) == 1
+    assert listed[0]["volume"] == 1.0
 
     media = flask_client.get(track["url"])
     assert media.status_code == 200
@@ -81,6 +83,7 @@ def test_tracks_crud_and_media(flask_client):
     assert renamed.get_json()["track"]["id"] == track_id
     assert renamed.get_json()["track"]["filename"] == track["filename"]
     assert renamed.get_json()["track"]["tags"] == ["one", "two"]
+    assert renamed.get_json()["track"]["volume"] == 1.0
 
     tagged = flask_client.patch(
         f"/api/tracks/{track_id}",
@@ -90,13 +93,29 @@ def test_tracks_crud_and_media(flask_client):
     assert tagged.get_json()["track"]["tags"] == ["sfx", "meme"]
     assert tagged.get_json()["track"]["nickname"] == "Beta"
 
+    volumed = flask_client.patch(
+        f"/api/tracks/{track_id}",
+        json={"volume": 1.5},
+    )
+    assert volumed.status_code == 200
+    assert volumed.get_json()["track"]["volume"] == pytest.approx(1.5)
+    assert volumed.get_json()["track"]["nickname"] == "Beta"
+
+    clamped = flask_client.patch(
+        f"/api/tracks/{track_id}",
+        json={"volume": 99},
+    )
+    assert clamped.status_code == 200
+    assert clamped.get_json()["track"]["volume"] == 2.0
+
     both = flask_client.patch(
         f"/api/tracks/{track_id}",
-        json={"nickname": "Gamma", "tags": "intro, outro"},
+        json={"nickname": "Gamma", "tags": "intro, outro", "volume": 0.25},
     )
     assert both.status_code == 200
     assert both.get_json()["track"]["nickname"] == "Gamma"
     assert both.get_json()["track"]["tags"] == ["intro", "outro"]
+    assert both.get_json()["track"]["volume"] == pytest.approx(0.25)
 
     cleared = flask_client.patch(
         f"/api/tracks/{track_id}",
@@ -104,6 +123,7 @@ def test_tracks_crud_and_media(flask_client):
     )
     assert cleared.status_code == 200
     assert cleared.get_json()["track"]["tags"] == []
+    assert cleared.get_json()["track"]["volume"] == pytest.approx(0.25)
 
     missing_fields = flask_client.patch(f"/api/tracks/{track_id}", json={})
     assert missing_fields.status_code == 400
@@ -146,10 +166,12 @@ def test_queue_endpoints(flask_client):
     assert enq.status_code == 201
     item_id = enq.get_json()["item"]["itemId"]
     assert len(enq.get_json()["queue"]) == 1
+    assert enq.get_json()["item"]["volume"] == 1.0
 
     q = flask_client.get("/api/queue").get_json()
     assert q["nowPlaying"] is None
     assert q["queue"][0]["itemId"] == item_id
+    assert q["queue"][0]["volume"] == 1.0
 
     removed = flask_client.delete(f"/api/queue/{item_id}")
     assert removed.status_code == 200
@@ -634,6 +656,7 @@ def test_rename_updates_queue_and_now_playing_titles(flask_client):
             "title": "OldName",
             "filename": track["filename"],
             "path": track["path"],
+            "volume": 1.0,
         }
     )
 
@@ -647,6 +670,26 @@ def test_rename_updates_queue_and_now_playing_titles(flask_client):
     snap = flask_client.get("/api/queue").get_json()
     assert snap["nowPlaying"]["title"] == "NewName"
     assert snap["queue"][0]["title"] == "NewName"
+
+
+def test_patch_volume_updates_queue_snapshot(flask_client):
+    """PATCH volume refreshes volume on queued items and library track.
+    RU: PATCH volume обновляет громкость у элементов очереди и трека библиотеки.
+    """
+    track = _upload(flask_client, nickname="Loud").get_json()["track"]
+    flask_client.post("/api/queue", json={"trackId": track["id"]})
+
+    patched = flask_client.patch(
+        f"/api/tracks/{track['id']}",
+        json={"volume": 1.75},
+    )
+    assert patched.status_code == 200
+    assert patched.get_json()["track"]["volume"] == pytest.approx(1.75)
+
+    snap = flask_client.get("/api/queue").get_json()
+    assert snap["queue"][0]["volume"] == pytest.approx(1.75)
+    listed = flask_client.get("/api/tracks").get_json()["tracks"]
+    assert listed[0]["volume"] == pytest.approx(1.75)
 
 
 def test_delete_current_track_releases_before_unlink(flask_client, monkeypatch):

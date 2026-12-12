@@ -14,6 +14,24 @@ from queue_service import QueueService
 from sound_manager import SoundManager
 
 
+@pytest.fixture(autouse=True)
+def _passthrough_pcm_volume(monkeypatch):
+    """Default: PCMVolumeTransformer returns the FFmpeg source unchanged.
+    RU: По умолчанию PCMVolumeTransformer возвращает FFmpeg-источник без изменений.
+
+    Individual tests can still patch bot.discord.PCMVolumeTransformer to assert volume.
+    RU: Отдельные тесты могут патчить bot.discord.PCMVolumeTransformer для проверки volume.
+    """
+
+    def _wrap(original, volume=1.0):
+        """Pass the audio source through so play() mocks keep working.
+        RU: Пропускает audio source, чтобы моки play() продолжали работать.
+        """
+        return original
+
+    monkeypatch.setattr("bot.discord.PCMVolumeTransformer", _wrap)
+
+
 @pytest.fixture
 def bot_pair(tmp_library, monkeypatch):
     """Build a disabled DiscordBotService with temp library + queue.
@@ -146,8 +164,8 @@ def test_create_app_survives_invalid_discord_env(tmp_path, monkeypatch):
 
 
 def test_pump_queue_plays_with_mocked_voice(bot_pair, tmp_path):
-    """_pump_queue plays the next queued file through FFmpegPCMAudio.
-    RU: _pump_queue играет следующий файл очереди через FFmpegPCMAudio.
+    """_pump_queue plays via FFmpegPCMAudio wrapped in PCMVolumeTransformer.
+    RU: _pump_queue играет через FFmpegPCMAudio, обёрнутый в PCMVolumeTransformer.
     """
     bot, queue, _ = bot_pair
     audio = tmp_path / "x.wav"
@@ -159,6 +177,7 @@ def test_pump_queue_plays_with_mocked_voice(bot_pair, tmp_path):
             "filename": "x.wav",
             "path": str(audio),
             "url": "/media/x.wav",
+            "volume": 1.0,
         }
     )
 
@@ -175,20 +194,59 @@ def test_pump_queue_plays_with_mocked_voice(bot_pair, tmp_path):
         """
         bot._loop = asyncio.get_running_loop()
         fake_source = object()
+        wrapped = object()
         with patch("bot.discord.FFmpegPCMAudio", return_value=fake_source) as ffmpeg:
-            await bot._pump_queue()
-        return ffmpeg, fake_source
+            with patch(
+                "bot.discord.PCMVolumeTransformer",
+                return_value=wrapped,
+            ) as volume_xform:
+                await bot._pump_queue()
+        return ffmpeg, volume_xform, fake_source, wrapped
 
-    ffmpeg, fake_source = asyncio.run(_run())
+    ffmpeg, volume_xform, fake_source, wrapped = asyncio.run(_run())
     ffmpeg.assert_called_once_with(
         str(audio),
         before_options="-nostdin",
         options="-vn",
     )
+    volume_xform.assert_called_once_with(fake_source, volume=1.0)
     voice.play.assert_called_once()
-    assert voice.play.call_args.args[0] is fake_source
+    assert voice.play.call_args.args[0] is wrapped
     assert queue.snapshot()["nowPlaying"]["trackId"] == "t1"
     assert queue.snapshot()["queue"] == []
+
+
+def test_pump_queue_applies_saved_track_volume(bot_pair, tmp_path, wav_file_storage):
+    """Discord play uses the library track volume via PCMVolumeTransformer.
+    RU: Discord play берёт громкость трека из библиотеки через PCMVolumeTransformer.
+    """
+    bot, queue, sounds = bot_pair
+    track = sounds.add_track(wav_file_storage("loud.wav"), nickname="Loud")
+    sounds.update_volume(track["id"], 1.5)
+    queue.enqueue(sounds.get_track(track["id"]))
+
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = False
+    voice.is_paused.return_value = False
+    bot._voice = voice
+    bot._stop_requested = False
+
+    async def _run():
+        """Pump one track and capture PCMVolumeTransformer volume kwarg.
+        RU: Качает один трек и фиксирует volume у PCMVolumeTransformer.
+        """
+        bot._loop = asyncio.get_running_loop()
+        with patch("bot.discord.FFmpegPCMAudio", return_value=object()):
+            with patch(
+                "bot.discord.PCMVolumeTransformer",
+                return_value=object(),
+            ) as volume_xform:
+                await bot._pump_queue()
+        return volume_xform
+
+    volume_xform = asyncio.run(_run())
+    assert volume_xform.call_args.kwargs["volume"] == pytest.approx(1.5)
 
 
 def test_pump_skips_missing_file(bot_pair):
