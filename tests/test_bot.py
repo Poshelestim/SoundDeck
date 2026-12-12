@@ -1563,3 +1563,190 @@ def test_empty_channel_leave_grace_constant():
     """
     assert EMPTY_CHANNEL_LEAVE_GRACE_SEC > 0
     assert EMPTY_CHANNEL_LEAVE_GRACE_SEC <= 5.0
+
+
+def test_status_exposes_self_deaf_default(bot_pair):
+    """Status includes selfDeaf and defaults to True (SOU-28; not mute).
+    RU: Status содержит selfDeaf и по умолчанию True (SOU-28; не mute).
+    """
+    bot, _, _ = bot_pair
+    status = bot.status()
+    assert status["selfDeaf"] is True
+    assert bot._self_deaf is True
+
+
+def test_set_self_deaf_without_loop_remembers(bot_pair):
+    """Disabled/no-loop set_self_deaf still stores preference for later join.
+    RU: set_self_deaf без loop всё равно сохраняет предпочтение для позднего join.
+    """
+    bot, _, _ = bot_pair
+    status = bot.set_self_deaf(False)
+    assert status["selfDeaf"] is False
+    assert bot._self_deaf is False
+    status = bot.set_self_deaf(True)
+    assert status["selfDeaf"] is True
+
+
+def test_apply_self_deaf_calls_change_voice_state_not_mute(bot_pair):
+    """_apply_self_deaf uses change_voice_state(self_deaf=…) with self_mute=False.
+    RU: _apply_self_deaf вызывает change_voice_state(self_deaf=…) при self_mute=False.
+    """
+    bot, _, _ = bot_pair
+    bot._self_deaf = True
+    guild = MagicMock()
+    guild.change_voice_state = AsyncMock()
+    channel = MagicMock()
+    channel.guild = guild
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.channel = channel
+    bot._voice = voice
+
+    async def _run() -> None:
+        """Apply deaf on connected voice.
+        RU: Применяет deaf на подключённом voice.
+        """
+        await bot._apply_self_deaf()
+
+    asyncio.run(_run())
+    guild.change_voice_state.assert_awaited_once_with(
+        channel=channel,
+        self_mute=False,
+        self_deaf=True,
+    )
+
+    bot._self_deaf = False
+
+    async def _undeafen() -> None:
+        """Apply undeafen (still never mute).
+        RU: Снимает deaf (mute по-прежнему не ставим).
+        """
+        await bot._apply_self_deaf()
+
+    asyncio.run(_undeafen())
+    assert guild.change_voice_state.await_args.kwargs["self_deaf"] is False
+    assert guild.change_voice_state.await_args.kwargs["self_mute"] is False
+
+
+def test_set_self_deaf_applies_when_connected(bot_pair):
+    """_set_self_deaf updates preference and pushes change_voice_state when in VC.
+    RU: _set_self_deaf обновляет предпочтение и шлёт change_voice_state в VC.
+    """
+    bot, _, _ = bot_pair
+    guild = MagicMock()
+    guild.change_voice_state = AsyncMock()
+    channel = MagicMock()
+    channel.guild = guild
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.channel = channel
+    bot._voice = voice
+
+    async def _run() -> None:
+        """Toggle deaf while connected.
+        RU: Переключает deaf, будучи в канале.
+        """
+        status = await bot._set_self_deaf(False)
+        assert status["selfDeaf"] is False
+
+    asyncio.run(_run())
+    assert bot._self_deaf is False
+    guild.change_voice_state.assert_awaited_once_with(
+        channel=channel,
+        self_mute=False,
+        self_deaf=False,
+    )
+
+
+def test_join_connects_with_self_deaf_not_mute(bot_pair, monkeypatch):
+    """Fresh _join passes self_deaf preference and self_mute=False to connect.
+    RU: Свежий _join передаёт предпочтение self_deaf и self_mute=False в connect.
+    """
+    import discord as discord_mod
+
+    bot, _, _ = bot_pair
+    monkeypatch.setenv("DISCORD_TOKEN", "unit-test-placeholder")
+    bot.token = "unit-test-placeholder"
+    bot._self_deaf = True
+
+    guild = MagicMock()
+    guild.id = 10
+    channel = MagicMock(spec=discord_mod.VoiceChannel)
+    channel.id = 20
+    channel.guild = guild
+    channel.connect = AsyncMock(return_value=MagicMock(
+        is_connected=MagicMock(return_value=True),
+        is_playing=MagicMock(return_value=False),
+        is_paused=MagicMock(return_value=False),
+        channel=channel,
+    ))
+
+    client = bot._ensure_client()
+    client.get_channel = MagicMock(return_value=channel)
+
+    async def _run() -> None:
+        """Join a fresh channel and assert connect kwargs.
+        RU: Join в новый канал и проверка kwargs connect.
+        """
+        await bot._join(10, 20)
+
+    asyncio.run(_run())
+    channel.connect.assert_awaited_once()
+    kwargs = channel.connect.await_args.kwargs
+    assert kwargs.get("self_deaf") is True
+    assert kwargs.get("self_mute") is False
+
+
+def test_join_move_to_reapplies_self_deaf(bot_pair, monkeypatch):
+    """move_to path re-applies self-deaf (never mute) after switching channels.
+    RU: Путь move_to снова ставит self-deaf (без mute) после смены канала.
+    """
+    import discord as discord_mod
+
+    bot, _, _ = bot_pair
+    monkeypatch.setenv("DISCORD_TOKEN", "unit-test-placeholder")
+    bot.token = "unit-test-placeholder"
+    bot._self_deaf = True
+
+    guild = MagicMock()
+    guild.id = 10
+    guild.change_voice_state = AsyncMock()
+    old_channel = MagicMock(spec=discord_mod.VoiceChannel)
+    old_channel.id = 1
+    old_channel.guild = guild
+    new_channel = MagicMock(spec=discord_mod.VoiceChannel)
+    new_channel.id = 2
+    new_channel.guild = guild
+
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = False
+    voice.is_paused.return_value = False
+    voice.channel = old_channel
+    voice.move_to = AsyncMock()
+    bot._voice = voice
+    bot._guild_id = 10
+    bot._channel_id = 1
+
+    client = bot._ensure_client()
+    client.get_channel = MagicMock(return_value=new_channel)
+
+    async def _run() -> None:
+        """Move to another channel in the same guild.
+        RU: Переход в другой канал того же guild.
+        """
+        # After move_to, voice.channel should reflect the new channel for apply.
+        # RU: После move_to voice.channel должен отражать новый канал для apply.
+        async def _move(ch):
+            voice.channel = ch
+
+        voice.move_to.side_effect = _move
+        await bot._join(10, 2)
+
+    asyncio.run(_run())
+    voice.move_to.assert_awaited_once_with(new_channel)
+    guild.change_voice_state.assert_awaited_once_with(
+        channel=new_channel,
+        self_mute=False,
+        self_deaf=True,
+    )
