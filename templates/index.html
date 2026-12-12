@@ -1397,6 +1397,8 @@
       renderDisk(data.disk);
     }
 
+    // Upload create; duplicate content (SHA-256) → API 409 RU error → error toast.
+    // RU: Создание загрузкой; дубль контента (SHA-256) → API 409 RU-ошибка → error-тост.
     document.getElementById("upload-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
@@ -1416,6 +1418,8 @@
         await refreshTracks();
         toast("Трек добавлен");
       } catch (err) {
+        // Shows server `error` as-is (duplicate_track is already RU).
+        // RU: Показывает серверный `error` как есть (duplicate_track уже на RU).
         toast(err.message, true);
       } finally {
         setUploadProgress(null);
