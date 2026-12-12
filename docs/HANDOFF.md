@@ -34,6 +34,7 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 | Auto-join when humans present (SOU-20) | **Queued** — pairs with existing auto-leave |
 | Discord OAuth (SOU-4 / issue #3) | **Queued** — deferred |
 | Docker / install (SOU-7 / issue #6) | **Done** — Dockerfile + compose + GHCR + entrypoint (SOU-44/46) |
+| uv layout + minimal Docker image | **Done** — branch `uv-migration`: pyproject/uv.lock; alpine 3.14 image (~200–260 MB vs 880 MB); entrypoint guards |
 | Data folder layout (SOU-47) | **In PR** — defaults `data/sounddeck.db`, `data/uploads/`, `data/backgrounds/`; keep `SOUNDDECK_*`; migrate script |
 | README polish (SOU-8 / issue #7) | **Queued** |
 | Тесты | **Актуальны** through Docker/data-layout (`test_docker_paths`, `test_data_layout`, …); Selenium UI test often **skipped** in cloud CI |
@@ -56,10 +57,10 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 | `media_duration.py` | ffprobe duration probe for now-playing elapsed/total |
 | `templates/index.html` | UI: library filter/sort chips, volume/LUFS, random, queue, askText modal, ▶ preview vs «В очередь», now-playing time |
 | `tests/` | `test_api`, `test_bot`, `test_queue_service`, `test_sound_manager`, `test_loudness`, `test_media_duration`, `test_four_bugs`, `test_ui_tags_modal` |
-| `requirements.txt`, `.env.example`, `README.md`, `pytest.ini` | deps (`davey>=0.1.7,<0.2`) / config / docs / pytest |
+| `pyproject.toml`, `uv.lock`, `.env.example`, `README.md` | deps (`davey>=0.1.7,<0.2`) + pytest/ruff config / docs |
 | `data/` | Default local SQLite + uploads + backgrounds (SOU-47); Compose mounts `./data` → `/data` |
 | `scripts/migrate_to_data_dir.py` | One-shot move from legacy root `uploads/` / `backgrounds/` / `sounddeck.db` |
-| `Dockerfile`, `docker-compose.yml`, `docker-entrypoint.sh` | Image + preferred data-dir volume + `SOUNDDECK_*` |
+| `Dockerfile`, `docker-compose.yml`, `docker-entrypoint.sh` | Image (uv + python 3.14 alpine, apk ffmpeg) + preferred data-dir volume + `SOUNDDECK_*` |
 
 Store (не в git): plan, preferences, test inventory, handoff source in Cursor Project store. This file is the repo mirror.
 
@@ -77,6 +78,7 @@ Store (не в git): plan, preferences, test inventory, handoff source in Cursor
 - **Sort / tag filter (PR #15):** library tag filter chips + sort options; random enqueue respects selected tag filter.
 - **Now-playing duration (PR #16):** ffprobe duration at Discord play start (`media_duration.py`); progress on queue/Discord status APIs; elapsed/total in UI.
 - **Data folder layout (SOU-47):** local defaults `data/sounddeck.db`, `data/uploads/`, `data/backgrounds/` (align with Docker `./data`); keep `SOUNDDECK_*` overrides; `scripts/migrate_to_data_dir.py` for old root paths.
+- **uv layout + minimal image (`uv-migration`):** `pyproject.toml` + `uv.lock` replace `requirements.txt`/`pytest.ini`; Dockerfile builder `uv:python3.14-alpine` + runtime `python:3.14-alpine` with apk ffmpeg/opus/libsodium (image ~200–260 MB vs 880 MB); entrypoint write/db-dir guards; `tests/` excluded from image.
 - **Local Discord setup (SOU-2):** Developer Portal bot created; token in local `.env` (not committed); FFmpeg installed; bot online.
 
 ---
@@ -85,10 +87,10 @@ Store (не в git): plan, preferences, test inventory, handoff source in Cursor
 
 1. **venv** — `python -m venv .venv`
 2. **Activate** — Windows: `.venv\Scripts\activate`; Unix: `source .venv/bin/activate`
-3. **Deps / Зависимости** — `pip install -r requirements.txt`
+3. **Deps / Зависимости** — `uv sync` (создаёт `.venv` из `uv.lock`; установка uv: Windows `winget install --id=astral-sh.uv -e`, Linux installer-скрипт)
 4. **Env** — `cp .env.example .env`; set `DISCORD_TOKEN` (and optional guild/channel defaults). Do not commit `.env` / secrets.
-5. **Run / Запуск** — `python app.py`; open `http://127.0.0.1:5000`. Needs **Python 3.10+**, **FFmpeg on PATH**, bot **Connect + Speak**. Without `DISCORD_TOKEN`, library + queue UI still work; Discord controls stay disabled. Data defaults under `data/` (override via `SOUNDDECK_*`). Legacy root → `python scripts/migrate_to_data_dir.py`.
-6. **Tests / Тесты** — `python -m pytest -q --timeout=10` (hermetic; Discord mocked). Details: repo `README.md`.
+5. **Run / Запуск** — `uv run python app.py`; open `http://127.0.0.1:5000`. Needs **Python 3.10+**, **FFmpeg on PATH**, bot **Connect + Speak**. Without `DISCORD_TOKEN`, library + queue UI still work; Discord controls stay disabled. Data defaults under `data/` (override via `SOUNDDECK_*`). Legacy root → `python scripts/migrate_to_data_dir.py`.
+6. **Tests / Тесты** — `uv run pytest -q` (hermetic; Discord mocked). Details: repo `README.md`.
 7. **Windows agent-shell FFmpeg PATH** — Discord can be **ready** but play fails with `ffmpeg was not found` after a restart from an agent shell.
    - **Symptom / Симптом:** bot online / API `ready`, enqueue/play → `ClientException: ffmpeg was not found`.
    - **Cause / Причина:** WinGet FFmpeg is on the *user* PATH; agent shells often omit user PATH entries.
