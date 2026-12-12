@@ -25,6 +25,8 @@ logger = logging.getLogger("sounddeck.loudness")
 # Discord/voice-friendly default target (EBU R128 streaming-ish).
 # RU: Цель по умолчанию, удобная для Discord/voice (близко к streaming EBU R128).
 DEFAULT_TARGET_LUFS = -16.0
+# Soft floor/ceiling for the editable global target (UI + API clamp).
+# RU: Мягкий пол/потолок редактируемой глобальной цели (clamp в UI + API).
 MIN_TARGET_LUFS = -30.0
 MAX_TARGET_LUFS = -5.0
 
@@ -33,6 +35,8 @@ MAX_TARGET_LUFS = -5.0
 _MIN_MEASURABLE_LUFS = -70.0
 _MAX_MEASURABLE_LUFS = 0.0
 
+# FFmpeg loudnorm print_format=json lands in stderr amid other log lines.
+# RU: JSON loudnorm print_format=json попадает в stderr среди прочих строк лога.
 _LOUDNORM_JSON_RE = re.compile(
     r"\{\s*\"input_i\"\s*:\s*\"[^\"]+\".*?\}",
     re.DOTALL,
@@ -42,12 +46,17 @@ _LOUDNORM_JSON_RE = re.compile(
 def clamp_target_lufs(raw: Any) -> float:
     """Parse and clamp the global loudness target into a sensible LUFS range.
     RU: Парсит и ограничивает глобальную цель громкости в разумный диапазон LUFS.
+
+    Used by SoundManager.set_target_lufs / GET settings defaults for the UI.
+    RU: Используется SoundManager.set_target_lufs / defaults в GET settings для UI.
     """
     try:
         value = float(raw)
     except (TypeError, ValueError) as exc:
         raise ValueError("targetLufs must be a number") from exc
-    if value != value:  # NaN
+    # NaN is not a usable LUFS target.
+    # RU: NaN — недопустимая цель LUFS.
+    if value != value:
         raise ValueError("targetLufs must be a number")
     return max(MIN_TARGET_LUFS, min(MAX_TARGET_LUFS, value))
 
@@ -60,10 +69,14 @@ def volume_for_lufs(
     RU: Переводит разницу measured→target LUFS в линейный PCM gain (0–2).
 
     gain = 10 ** ((target - measured) / 20); quieter clips get gain > 1.
+    This is what Discord PCMVolumeTransformer / HTML audio expect as volume.
     RU: gain = 10 ** ((target - measured) / 20); тихие клипы получают gain > 1.
+    Именно такой линейный множитель ждут PCMVolumeTransformer / HTML audio.
     """
     delta_db = float(target_lufs) - float(measured_lufs)
     gain = 10 ** (delta_db / 20.0)
+    # Non-finite gain → keep unity so upload still succeeds.
+    # RU: Неконечный gain → оставляем 1.0, чтобы загрузка всё равно прошла.
     if gain != gain or math.isinf(gain):
         return DEFAULT_TRACK_VOLUME
     return max(MIN_TRACK_VOLUME, min(MAX_TRACK_VOLUME, gain))
@@ -72,6 +85,9 @@ def volume_for_lufs(
 def _extract_loudnorm_json(stderr: str) -> dict[str, Any] | None:
     """Pull the loudnorm print_format=json object from FFmpeg stderr.
     RU: Достаёт объект loudnorm print_format=json из stderr FFmpeg.
+
+    Returns None when the JSON block is missing or malformed.
+    RU: Возвращает None, если JSON-блок отсутствует или битый.
     """
     match = _LOUDNORM_JSON_RE.search(stderr or "")
     if not match:
@@ -92,7 +108,9 @@ def measure_integrated_lufs(
     RU: Однопроходный loudnorm-скан; возвращает input_i LUFS или None при ошибке.
 
     Does not re-encode or rewrite the file — analysis only (-f null -).
+    Missing ffmpeg / timeout / unusable input_i all return None (caller keeps volume=1.0).
     RU: Не перекодирует и не перезаписывает файл — только анализ (-f null -).
+    Нет ffmpeg / таймаут / непригодный input_i → None (вызывающий оставляет volume=1.0).
     """
     audio = Path(path)
     if not audio.is_file():
@@ -105,7 +123,9 @@ def measure_integrated_lufs(
         return None
 
     # print_format=json emits input_i without applying a permanent loudnorm encode.
+    # I=/TP=/LRA= only affect the reported output_* fields; we use input_i.
     # RU: print_format=json отдаёт input_i без постоянного loudnorm-перекодирования.
+    # I=/TP=/LRA= влияют на output_*; нам нужен input_i.
     cmd = [
         binary,
         "-hide_banner",
@@ -145,6 +165,8 @@ def measure_integrated_lufs(
     except (TypeError, ValueError):
         logger.warning("Loudness measure: bad input_i %r for %s", raw_i, audio)
         return None
+    # Guard NaN/inf before the usable-range check.
+    # RU: Отсекаем NaN/inf до проверки рабочего диапазона.
     if measured != measured or math.isinf(measured):
         return None
     if measured < _MIN_MEASURABLE_LUFS or measured > _MAX_MEASURABLE_LUFS:
@@ -165,6 +187,11 @@ def suggest_volume_for_file(
 ) -> float | None:
     """Measure file loudness and return clamped track.volume, or None if unusable.
     RU: Измеряет громкость файла и возвращает clamped track.volume, или None.
+
+    Orchestrates measure_integrated_lufs → volume_for_lufs → SoundManager.clamp_volume.
+    Callers (upload auto_loudness) treat None as “keep default 1.0”.
+    RU: Связывает measure_integrated_lufs → volume_for_lufs → SoundManager.clamp_volume.
+    Вызывающие (upload auto_loudness) трактуют None как «оставить 1.0».
     """
     measured = measure_integrated_lufs(path, ffmpeg_bin=ffmpeg_bin)
     if measured is None:

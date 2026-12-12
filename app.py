@@ -90,6 +90,9 @@ def _parse_tags(raw) -> list[str]:
 def _parse_bool(raw, default: bool = False) -> bool:
     """Parse a form/JSON truthy flag (1/true/yes/on).
     RU: Парсит truthy-флаг из form/JSON (1/true/yes/on).
+
+    Used for multipart autoLoudness on POST /api/tracks (unchecked → omitted → default).
+    RU: Для multipart autoLoudness на POST /api/tracks (снятый checkbox → нет поля → default).
     """
     if raw is None:
         return default
