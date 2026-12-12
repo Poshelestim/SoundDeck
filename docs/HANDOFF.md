@@ -38,6 +38,7 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 | Auto-join when humans present (SOU-20) | **Queued** — pairs with existing auto-leave |
 | Discord OAuth (SOU-4 / issue #3) | **Queued** — deferred |
 | Docker / install (SOU-7 / issue #6) | **Done** — Dockerfile + compose + GHCR + entrypoint (SOU-44/46); alpine rebuild [PR #43](https://github.com/Poshelestim/SoundDeck/pull/43) |
+| GHCR sequential build tags (SOU-61) | **In PR** — `docker-publish.yml` also tags `ghcr.io/.../sounddeck:${{ github.run_number }}`; `:latest` unchanged for VPS |
 | uv layout + minimal Docker image | **Done** — [PR #43](https://github.com/Poshelestim/SoundDeck/pull/43): pyproject/uv.lock; alpine 3.14 image (~200–260 MB vs 880 MB); entrypoint guards |
 | Data folder layout (SOU-47) | **Done** — defaults `data/sounddeck.db`, `data/uploads/`, `data/backgrounds/`; keep `SOUNDDECK_*`; migrate script |
 | README polish (SOU-8 / issue #7) | **Queued** — bilingual How-to + Docker/GHCR notes already on `main`; remaining polish TBD |
@@ -90,6 +91,7 @@ Store (не в git): plan, preferences, test inventory, handoff source in Cursor
 - **Now-playing duration (PR #16):** ffprobe duration at Discord play start (`media_duration.py`); progress on queue/Discord status APIs; elapsed/total in UI.
 - **Data folder layout (SOU-47):** local defaults `data/sounddeck.db`, `data/uploads/`, `data/backgrounds/` (align with Docker `./data`); keep `SOUNDDECK_*` overrides; `scripts/migrate_to_data_dir.py` for old root paths.
 - **uv layout + minimal image (PR #43):** `pyproject.toml` + `uv.lock` replace `requirements.txt`/`pytest.ini`; Dockerfile builder `uv:python3.14-alpine` + runtime `python:3.14-alpine` with apk ffmpeg/opus/libsodium (image ~200–260 MB vs 880 MB); entrypoint write/db-dir guards; `tests/` excluded from image.
+- **GHCR build-number tags (SOU-61):** each Docker publish also pushes `ghcr.io/poshelestim/sounddeck:<run_number>` (`github.run_number`); keep `IMAGE=...:latest` for VPS or pin with `IMAGE=ghcr.io/poshelestim/sounddeck:<n>`.
 - **REST API docs (PR #46 / SOU-52):** [`docs/API.md`](API.md) for pagination, suggest-tags, disk, restart, self-deaf, duplicate/limits, global autoLoudness, multi-select batch.
 - **Upload constants docs (PR #47):** [`docs/CONSTANTS.md`](CONSTANTS.md) for `SOUNDDECK_MAX_UPLOAD_BYTES`, `MIN_UPLOAD_FREE_BYTES`, `ALLOWED_EXTENSIONS`.
 - **`.ogg` / `.opus` (PR #48):** added to `ALLOWED_EXTENSIONS` (upload + orphan cleanup); play via existing FFmpeg path.

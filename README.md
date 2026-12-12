@@ -291,6 +291,24 @@ CI publishes on every push to `main` and on git tags to **`ghcr.io/poshelestim/s
 
 CI публикует образ при каждом push в `main` и на git-теги в **`ghcr.io/poshelestim/sounddeck`**. Имена пакетов в GHCR — в нижнем регистре.
 
+**Image tags / теги образа** (each successful publish):
+
+| Tag | When |
+|-----|------|
+| `latest` | push to default branch (`main`) — keep using this for VPS |
+| `<run_number>` | every workflow run (`github.run_number`, e.g. `123`) |
+| `sha-<short>` | every run (short commit SHA) |
+| `main` / git tag name | branch ref / git tag event |
+
+Pin a known build with the ordinal number from the Actions run (or the GHCR package versions list):
+
+Закрепить известную сборку — номер запуска Actions (`run_number`) или список версий пакета в GHCR:
+
+```bash
+docker pull ghcr.io/poshelestim/sounddeck:123
+IMAGE=ghcr.io/poshelestim/sounddeck:123 docker compose up -d
+```
+
 1. **Make the package visible** (first publish only): GitHub → Packages → `sounddeck` → Package settings → change visibility to **Public**, or keep Private and use a PAT with `read:packages` for `docker login`.
 
    **Видимость пакета** (после первой публикации): Packages → `sounddeck` → сделать **Public**, либо оставить Private и логиниться PAT с `read:packages`.
@@ -299,6 +317,12 @@ CI публикует образ при каждом push в `main` и на git-
 
    ```bash
    docker pull ghcr.io/poshelestim/sounddeck:latest
+   ```
+
+   Build number (Actions `run_number`) / номер сборки:
+
+   ```bash
+   docker pull ghcr.io/poshelestim/sounddeck:123
    ```
 
    Tag / version example (after pushing a git tag):
