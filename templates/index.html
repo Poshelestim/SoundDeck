@@ -352,6 +352,12 @@
       margin: 0 0 10px;
       font-size: 1rem;
     }
+    .modal .message {
+      margin: 0;
+      color: var(--muted);
+      line-height: 1.45;
+      word-break: break-word;
+    }
     .modal .row { margin-top: 12px; justify-content: end; }
 
     audio { width: 100%; margin-top: 8px; }
@@ -516,6 +522,19 @@
     </div>
   </div>
 
+  <!-- Confirm message box (track delete); window.confirm is often blocked / inconsistent.
+       RU: Message box подтверждения (удаление трека); window.confirm часто блокируется / нестабилен. -->
+  <div id="confirm-modal" class="modal-backdrop" aria-hidden="true">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title" aria-describedby="confirm-modal-message">
+      <h3 id="confirm-modal-title">Confirm</h3>
+      <p id="confirm-modal-message" class="message"></p>
+      <div class="row">
+        <button id="confirm-modal-cancel" class="ghost" type="button">Отмена</button>
+        <button id="confirm-modal-ok" class="danger" type="button">Удалить</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     const toastEl = document.getElementById("toast");
     const trackList = document.getElementById("track-list");
@@ -533,6 +552,11 @@
     const textModalInput = document.getElementById("text-modal-input");
     const textModalCancel = document.getElementById("text-modal-cancel");
     const textModalOk = document.getElementById("text-modal-ok");
+    const confirmModal = document.getElementById("confirm-modal");
+    const confirmModalTitle = document.getElementById("confirm-modal-title");
+    const confirmModalMessage = document.getElementById("confirm-modal-message");
+    const confirmModalCancel = document.getElementById("confirm-modal-cancel");
+    const confirmModalOk = document.getElementById("confirm-modal-ok");
 
     let guildsCache = [];
     let tracksCache = [];
@@ -540,6 +564,7 @@
     /** Selected filter tags (OR-match). RU: Выбранные теги фильтра (ИЛИ). */
     let selectedFilterTags = [];
     let textModalResolver = null;
+    let confirmModalResolver = null;
 
     // Rotating backgrounds: timer + optional advance on track change.
     // RU: Вращающиеся фоны: таймер + опционально смена при смене трека.
@@ -591,7 +616,20 @@
       if (resolve) resolve(value);
     }
 
-    /** In-page prompt replacement — window.prompt is often blocked in embedded browsers. */
+    /**
+     * Close the confirm message box and resolve with true (OK) or false (cancel).
+     * RU: Закрывает confirm message box и резолвит true (OK) или false (отмена).
+     */
+    function closeConfirmModal(ok) {
+      confirmModal.classList.remove("open");
+      confirmModal.setAttribute("aria-hidden", "true");
+      const resolve = confirmModalResolver;
+      confirmModalResolver = null;
+      if (resolve) resolve(!!ok);
+    }
+
+    /** In-page prompt replacement — window.prompt is often blocked in embedded browsers.
+        RU: In-page замена prompt — window.prompt часто блокируется во встроенных браузерах. */
     function askText({ title, label, value = "" }) {
       return new Promise((resolve) => {
         if (textModalResolver) closeTextModal(null);
@@ -608,6 +646,26 @@
       });
     }
 
+    /**
+     * In-page confirm message box — window.confirm is often blocked / inconsistent.
+     * Returns a Promise<boolean> (true = OK, false = cancel / Escape / backdrop).
+     * RU: In-page confirm message box — window.confirm часто блокируется / нестабилен.
+     * Возвращает Promise<boolean> (true = OK, false = отмена / Escape / клик по фону).
+     */
+    function askConfirm({ title, message, okLabel = "Удалить", cancelLabel = "Отмена" }) {
+      return new Promise((resolve) => {
+        if (confirmModalResolver) closeConfirmModal(false);
+        confirmModalResolver = resolve;
+        confirmModalTitle.textContent = title;
+        confirmModalMessage.textContent = message;
+        confirmModalOk.textContent = okLabel;
+        confirmModalCancel.textContent = cancelLabel;
+        confirmModal.classList.add("open");
+        confirmModal.setAttribute("aria-hidden", "false");
+        setTimeout(() => confirmModalOk.focus(), 0);
+      });
+    }
+
     textModalCancel.addEventListener("click", () => closeTextModal(null));
     textModalOk.addEventListener("click", () => closeTextModal(textModalInput.value));
     textModal.addEventListener("click", (e) => {
@@ -620,6 +678,21 @@
       } else if (e.key === "Escape") {
         e.preventDefault();
         closeTextModal(null);
+      }
+    });
+
+    confirmModalCancel.addEventListener("click", () => closeConfirmModal(false));
+    confirmModalOk.addEventListener("click", () => closeConfirmModal(true));
+    confirmModal.addEventListener("click", (e) => {
+      if (e.target === confirmModal) closeConfirmModal(false);
+    });
+    confirmModal.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeConfirmModal(false);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        closeConfirmModal(true);
       }
     });
 
@@ -789,7 +862,16 @@
           } catch (e) { toast(e.message, true); }
         };
         li.querySelector('[data-act="delete"]').onclick = async () => {
-          if (!confirm(`Удалить «${t.nickname || t.title}»?`)) return;
+          // Confirm via in-page message box before destructive DELETE.
+          // RU: Подтверждение через in-page message box перед деструктивным DELETE.
+          const name = t.nickname || t.title || t.originalName || t.id;
+          const ok = await askConfirm({
+            title: "Удалить трек",
+            message: `Удалить «${name}»? Файл будет удалён из библиотеки.`,
+            okLabel: "Удалить",
+            cancelLabel: "Отмена",
+          });
+          if (!ok) return;
           try {
             // Release browser preview lock before unlink (Windows file busy).
             // RU: Снимаем блокировку превью в браузере до unlink (файл занят на Windows).
