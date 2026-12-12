@@ -938,16 +938,23 @@
       } catch (e) { toast(e.message, true); }
     };
     /**
-     * Enqueue one uniform-random library track via POST /api/queue/random.
-     * Refreshes the queue panel; empty library surfaces the API error via toast.
+     * Enqueue one uniform-random track via POST /api/queue/random.
+     * Passes selectedFilterTags so the pick respects the library tag chips (OR).
      * RU: Ставит в очередь один равномерно случайный трек через POST /api/queue/random.
-     * Обновляет панель очереди; пустая библиотека показывает ошибку API через toast.
+     * Передаёт selectedFilterTags, чтобы выбор учитывал чипы тегов библиотеки (ИЛИ).
      */
     document.getElementById("btn-random").onclick = async () => {
       try {
-        await api("/api/queue/random", { method: "POST", body: "{}" });
+        const body = selectedFilterTags.length
+          ? JSON.stringify({ tags: selectedFilterTags.slice() })
+          : "{}";
+        await api("/api/queue/random", { method: "POST", body });
         await refreshQueue();
-        toast("Случайный трек в очереди");
+        toast(
+          selectedFilterTags.length
+            ? `Случайный трек (теги: ${selectedFilterTags.join(", ")})`
+            : "Случайный трек в очереди"
+        );
       } catch (e) { toast(e.message, true); }
     };
     document.getElementById("btn-skip").onclick = async () => {

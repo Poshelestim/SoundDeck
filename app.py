@@ -360,30 +360,60 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.post("/api/queue/random")
     def api_enqueue_random():
-        """Enqueue one uniformly random track from the library.
-        RU: Ставит в очередь один равномерно случайный трек из библиотеки.
+        """Enqueue one uniformly random track from the library (optional tag filter).
+        RU: Ставит в очередь один равномерно случайный трек (опциональный фильтр тегов).
 
-        Picks with random.choice over list_tracks(); same enqueue path as POST /api/queue
-        (volume snapshot + queue listener wake for Discord when already in a VC).
-        Empty library → 404 (nothing to pick) — not 400, so clients can treat it like
-        a missing resource rather than a malformed body.
-        RU: Выбор через random.choice по list_tracks(); тот же enqueue, что POST /api/queue
-        (снимок volume + wake слушателя очереди для Discord, если бот уже в VC).
-        Пустая библиотека → 404 (нечего выбирать) — не 400, чтобы клиенты считали это
-        отсутствием ресурса, а не битым телом запроса.
+        Optional JSON body `{ "tags": ["sfx", ...] }` (or comma string) OR-filters
+        the pool the same way as GET /api/tracks — so the UI «Случайный» button can
+        respect the library tag chips. Empty tags / omitted → full library.
+
+        Picks with random.choice over the filtered list; same enqueue path as
+        POST /api/queue. Empty pool → 404: "Library is empty" (no filter) or
+        "No tracks match the selected tags" (filter active).
+
+        RU: Опциональное JSON-тело `{ "tags": ["sfx", ...] }` (или строка через
+        запятую) OR-фильтрует пул как GET /api/tracks — кнопка «Случайный» учитывает
+        чипы тегов библиотеки. Пустые/нет тегов → вся библиотека.
+        Выбор через random.choice по отфильтрованному списку; тот же enqueue, что
+        POST /api/queue. Пустой пул → 404: "Library is empty" (без фильтра) или
+        "No tracks match the selected tags" (фильтр активен).
         """
-        # Full library snapshot; order is library index, pick is uniform by list position.
-        # RU: Полный снимок библиотеки; порядок — индекс библиотеки, выбор равномерный по позиции.
-        tracks = sounds.list_tracks()
+        data = request.get_json(silent=True) or {}
+        filter_tags = _parse_tags(data.get("tags")) if "tags" in data else []
+        # Also allow query ?tag= / ?tags= for easy curl smoke tests.
+        # RU: Также query ?tag= / ?tags= для удобного curl smoke.
+        for key in ("tags", "tag"):
+            for value in request.args.getlist(key):
+                filter_tags.extend(_parse_tags(value))
+        # De-dupe case-insensitively, preserve order.
+        # RU: Убираем дубли без учёта регистра, сохраняя порядок.
+        seen: set[str] = set()
+        unique_tags: list[str] = []
+        for tag in filter_tags:
+            fold = tag.casefold()
+            if fold not in seen:
+                seen.add(fold)
+                unique_tags.append(tag)
+
+        tracks = sounds.list_tracks(tags=unique_tags or None)
         if not tracks:
+            if unique_tags:
+                return _error("No tracks match the selected tags", 404)
             return _error("Library is empty", 404)
-        # Uniform among current library rows (duplicates allowed across repeated calls).
-        # RU: Равномерно среди текущих строк библиотеки (повторы между вызовами допустимы).
+        # Uniform among the (possibly filtered) pool; repeats across calls are fine.
+        # RU: Равномерно среди (возможно отфильтрованного) пула; повторы между вызовами ок.
         track = random.choice(tracks)
         item = queue.enqueue(track)
         # Queue listener kicks Discord playback when the bot is already in a VC.
         # RU: Слушатель очереди запускает воспроизведение, если бот уже в голосовом канале.
-        return jsonify({"ok": True, "item": item, **queue.snapshot()}), 201
+        return jsonify(
+            {
+                "ok": True,
+                "item": item,
+                "filterTags": unique_tags,
+                **queue.snapshot(),
+            }
+        ), 201
 
     @flask_app.delete("/api/queue/<item_id>")
     def api_dequeue(item_id: str):
