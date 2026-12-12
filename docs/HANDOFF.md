@@ -78,21 +78,17 @@ Store (не в git): plan, preferences, test inventory, handoff source in Cursor
 
 ## 5. Как запустить / How to run
 
-```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-# edit .env — set DISCORD_TOKEN (and optional guild/channel defaults)
-python app.py
-```
-
-Open `http://127.0.0.1:5000`. Needs **Python 3.10+**, **FFmpeg on PATH**, bot **Connect + Speak**. Without `DISCORD_TOKEN`, library + queue UI still work; Discord controls stay disabled.
-
-Tests: `python -m pytest -q --timeout=10` (hermetic; Discord mocked).
-
-Details: repo `README.md`. Do not commit `.env` / secrets.
+1. **venv** — `python -m venv .venv`
+2. **Activate** — Windows: `.venv\Scripts\activate`; Unix: `source .venv/bin/activate`
+3. **Deps / Зависимости** — `pip install -r requirements.txt`
+4. **Env** — `cp .env.example .env`; set `DISCORD_TOKEN` (and optional guild/channel defaults). Do not commit `.env` / secrets.
+5. **Run / Запуск** — `python app.py`; open `http://127.0.0.1:5000`. Needs **Python 3.10+**, **FFmpeg on PATH**, bot **Connect + Speak**. Without `DISCORD_TOKEN`, library + queue UI still work; Discord controls stay disabled.
+6. **Tests / Тесты** — `python -m pytest -q --timeout=10` (hermetic; Discord mocked). Details: repo `README.md`.
+7. **Windows agent-shell FFmpeg PATH** — Discord can be **ready** but play fails with `ffmpeg was not found` after a restart from an agent shell.
+   - **Symptom / Симптом:** bot online / API `ready`, enqueue/play → `ClientException: ffmpeg was not found`.
+   - **Cause / Причина:** WinGet FFmpeg is on the *user* PATH; agent shells often omit user PATH entries.
+   - **Path / Путь (this machine):** `C:\Users\nikit\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.1-full_build\bin`
+   - **Fix / Фикс:** start/restart with machine+user PATH so `ffmpeg` resolves (or prepend that `bin` to `PATH` before `python app.py`).
 
 ---
 
