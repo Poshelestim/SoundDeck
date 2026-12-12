@@ -71,3 +71,21 @@ def test_dockerfile_and_entrypoint_present():
     assert "docker-entrypoint.sh" in dockerfile
     assert "ENTRYPOINT" in dockerfile
     assert "mkdir -p /app/uploads" in dockerfile
+
+
+def test_compose_and_env_example_prefer_data_dir():
+    """docker-compose.yml mounts a data dir and passes DISCORD_TOKEN placeholder.
+    RU: docker-compose.yml монтирует data-каталог и передаёт плейсхолдер DISCORD_TOKEN.
+    """
+    root = Path(__file__).resolve().parents[1]
+    compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
+    env_ex = (root / ".env.example").read_text(encoding="utf-8")
+    assert "DISCORD_TOKEN: ${DISCORD_TOKEN" in compose
+    assert "env_file:" in compose
+    assert "SOUNDDECK_DB_PATH: /data/sounddeck.db" in compose
+    assert "SOUNDDECK_UPLOAD_DIR: /data/uploads" in compose
+    assert "SOUNDDECK_BACKGROUNDS_DIR: /data/backgrounds" in compose
+    assert "./data" in compose or "SOUNDDECK_DATA_DIR" in compose
+    assert "docker compose" in env_ex
+    assert "DISCORD_TOKEN=" in env_ex
+    assert "/data/sounddeck.db" in env_ex
