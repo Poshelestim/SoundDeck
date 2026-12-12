@@ -27,30 +27,58 @@ BASE_DIR = Path(__file__).resolve().parent
 # Module-level handles rebound by create_app() / tests.
 # RU: Модульные хендлы, которые create_app()/тесты переназначают.
 UPLOAD_DIR = BASE_DIR / "uploads"
+BACKGROUNDS_DIR = BASE_DIR / "backgrounds"
 DB_PATH = BASE_DIR / "sounddeck.db"
+# Allowed background image extensions (case-insensitive).
+# RU: Разрешённые расширения фоновых изображений (без учёта регистра).
+BACKGROUND_EXTENSIONS = {".jpg", ".jpeg"}
 sounds: SoundManager
 queue: QueueService
 bot: DiscordBotService
 app: Flask
 
 
+def list_background_files(directory: Path | None = None) -> list[str]:
+    """Return sorted JPG/JPEG basenames from the backgrounds folder.
+    RU: Возвращает отсортированные имена JPG/JPEG из папки фонов.
+
+    Missing or empty directory → []. Non-JPEG files are ignored.
+    RU: Нет папки или она пуста → []. Не-JPEG файлы игнорируются.
+    """
+    root = Path(directory) if directory is not None else BACKGROUNDS_DIR
+    if not root.is_dir():
+        return []
+    names: list[str] = []
+    for path in root.iterdir():
+        if path.is_file() and path.suffix.lower() in BACKGROUND_EXTENSIONS:
+            names.append(path.name)
+    return sorted(names, key=str.casefold)
+
+
 def create_app(
     *,
     upload_dir: str | Path | None = None,
     db_path: str | Path | None = None,
+    backgrounds_dir: str | Path | None = None,
     start_bot: bool = False,
 ) -> Flask:
     """Build (or rebuild) the Flask app and shared services.
     RU: Собирает (или пересобирает) Flask-приложение и общие сервисы.
 
-    Tests pass temporary upload/db paths. Production uses defaults under BASE_DIR.
-    RU: В тестах — временные пути upload/db; в проде — значения по умолчанию под BASE_DIR.
+    Tests pass temporary upload/db/backgrounds paths. Production uses defaults under BASE_DIR.
+    RU: В тестах — временные пути upload/db/backgrounds; в проде — значения по умолчанию под BASE_DIR.
     """
-    global UPLOAD_DIR, DB_PATH, sounds, queue, bot, app
+    global UPLOAD_DIR, BACKGROUNDS_DIR, DB_PATH, sounds, queue, bot, app
 
     UPLOAD_DIR = Path(upload_dir) if upload_dir is not None else BASE_DIR / "uploads"
+    BACKGROUNDS_DIR = (
+        Path(backgrounds_dir) if backgrounds_dir is not None else BASE_DIR / "backgrounds"
+    )
     DB_PATH = Path(db_path) if db_path is not None else BASE_DIR / "sounddeck.db"
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    # Backgrounds dir is optional; create so users have a place to drop JPGs.
+    # RU: Папка фонов необязательна; создаём, чтобы было куда класть JPG.
+    BACKGROUNDS_DIR.mkdir(parents=True, exist_ok=True)
 
     flask_app = Flask(__name__)
     flask_app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
@@ -334,6 +362,39 @@ def _register_routes(flask_app: Flask) -> None:
         """
         return send_from_directory(UPLOAD_DIR, filename)
 
+    @flask_app.get("/api/backgrounds")
+    def api_list_backgrounds():
+        """List user-supplied JPG backgrounds for the rotating UI layer.
+        RU: Список пользовательских JPG-фонов для вращающегося слоя UI.
+
+        Empty / missing folder → `{ok:true, backgrounds:[]}`. Only `.jpg`/`.jpeg`.
+        RU: Пустая/отсутствующая папка → `{ok:true, backgrounds:[]}`. Только `.jpg`/`.jpeg`.
+        """
+        names = list_background_files(BACKGROUNDS_DIR)
+        return jsonify(
+            {
+                "ok": True,
+                "backgrounds": [
+                    {"name": name, "url": f"/backgrounds/{name}"} for name in names
+                ],
+            }
+        )
+
+    @flask_app.get("/backgrounds/<path:filename>")
+    def serve_background(filename: str):
+        """Serve one JPG from the backgrounds folder (JPEG only).
+        RU: Отдаёт один JPG из папки фонов (только JPEG).
+
+        Non-JPEG or missing → 404. Path is constrained to BACKGROUNDS_DIR.
+        RU: Не-JPEG или нет файла → 404. Путь ограничен BACKGROUNDS_DIR.
+        """
+        # Reject non-JPEG by extension before send_from_directory.
+        # RU: Отклоняем не-JPEG по расширению до send_from_directory.
+        suffix = Path(filename).suffix.lower()
+        if suffix not in BACKGROUND_EXTENSIONS:
+            return _error("Only .jpg / .jpeg backgrounds are served", 404)
+        return send_from_directory(BACKGROUNDS_DIR, filename)
+
     @flask_app.get("/api/queue")
     def api_queue():
         """Return the current Discord play queue snapshot.
@@ -516,10 +577,11 @@ def _register_routes(flask_app: Flask) -> None:
 
 
 def _startup() -> None:
-    """Prepare uploads dir and start the Discord bot for the __main__ entrypoint.
-    RU: Готовит каталог uploads и запускает Discord-бота для точки входа __main__.
+    """Prepare uploads/backgrounds dirs and start the Discord bot for __main__.
+    RU: Готовит каталоги uploads/backgrounds и запускает Discord-бота для __main__.
     """
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    BACKGROUNDS_DIR.mkdir(parents=True, exist_ok=True)
     bot.start()
 
 

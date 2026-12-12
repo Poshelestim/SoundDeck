@@ -27,13 +27,50 @@
       min-height: 100vh;
       color: var(--text);
       font-family: var(--font-body);
+      /* Fallback gradient when backgrounds/ is empty.
+         RU: Запасной градиент, когда backgrounds/ пуста. */
       background:
         radial-gradient(1200px 600px at 10% -10%, rgba(232, 162, 58, 0.18), transparent 55%),
         radial-gradient(900px 500px at 100% 0%, rgba(61, 184, 160, 0.14), transparent 50%),
         linear-gradient(160deg, var(--bg0), var(--bg1) 55%, #10131a);
     }
 
+    /* Full-bleed rotating JPG layer + dim scrub for readable text.
+       RU: Полноэкранный слой вращающихся JPG + затемнение для читаемости. */
+    .bg-rotator {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      overflow: hidden;
+      opacity: 0;
+      transition: opacity 0.6s ease;
+    }
+    .bg-rotator.active { opacity: 1; }
+    .bg-rotator .bg-slide {
+      position: absolute;
+      inset: 0;
+      background-position: center;
+      background-size: cover;
+      background-repeat: no-repeat;
+      opacity: 0;
+      transition: opacity 1.1s ease;
+    }
+    .bg-rotator .bg-slide.visible { opacity: 1; }
+    .bg-rotator .bg-dim {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        160deg,
+        rgba(18, 21, 28, 0.72),
+        rgba(16, 19, 26, 0.78) 55%,
+        rgba(10, 12, 18, 0.82)
+      );
+    }
+
     .wrap {
+      position: relative;
+      z-index: 1;
       max-width: 1100px;
       margin: 0 auto;
       padding: 28px 18px 48px;
@@ -323,6 +360,13 @@
   </style>
 </head>
 <body>
+  <!-- Rotating JPG backgrounds (empty folder → hidden, keep CSS gradient).
+       RU: Вращающиеся JPG-фоны (пустая папка → скрыто, остаётся CSS-градиент). -->
+  <div id="bg-rotator" class="bg-rotator" aria-hidden="true">
+    <div id="bg-slide-a" class="bg-slide"></div>
+    <div id="bg-slide-b" class="bg-slide"></div>
+    <div class="bg-dim"></div>
+  </div>
   <div class="wrap">
     <header>
       <div>
@@ -480,6 +524,18 @@
     /** Selected filter tags (OR-match). RU: Выбранные теги фильтра (ИЛИ). */
     let selectedFilterTags = [];
     let textModalResolver = null;
+
+    // Rotating JPG backgrounds: timer + optional advance on track change.
+    // RU: Вращающиеся JPG-фоны: таймер + опционально смена при смене трека.
+    const BG_ROTATE_MS = 45000;
+    let bgUrls = [];
+    let bgIndex = 0;
+    let bgUseA = true;
+    let bgTimer = null;
+    let lastNowPlayingId = null;
+    const bgRotator = document.getElementById("bg-rotator");
+    const bgSlideA = document.getElementById("bg-slide-a");
+    const bgSlideB = document.getElementById("bg-slide-b");
 
     const trackSortSelect = document.getElementById("track-sort");
     const tagFilterChips = document.getElementById("tag-filter-chips");
@@ -744,6 +800,57 @@
       return null;
     }
 
+    /**
+     * Show one background URL via crossfade between the two slide layers.
+     * RU: Показывает один URL фона кроссфейдом между двумя слоями-слайдами.
+     */
+    function showBackground(url) {
+      if (!bgRotator || !bgSlideA || !bgSlideB || !url) return;
+      const next = bgUseA ? bgSlideA : bgSlideB;
+      const prev = bgUseA ? bgSlideB : bgSlideA;
+      next.style.backgroundImage = `url("${url}")`;
+      next.classList.add("visible");
+      prev.classList.remove("visible");
+      bgUseA = !bgUseA;
+      bgRotator.classList.add("active");
+    }
+
+    /**
+     * Advance to the next JPG (wrap). No-op when fewer than 2 images.
+     * RU: Переход к следующему JPG (по кругу). Ничего не делает при < 2 картинках.
+     */
+    function advanceBackground() {
+      if (bgUrls.length < 2) return;
+      bgIndex = (bgIndex + 1) % bgUrls.length;
+      showBackground(bgUrls[bgIndex]);
+    }
+
+    /**
+     * Load /api/backgrounds and start timer rotation. Empty → keep CSS gradient.
+     * RU: Грузит /api/backgrounds и стартует таймер. Пусто → оставляем CSS-градиент.
+     */
+    async function initBackgrounds() {
+      if (bgTimer) {
+        clearInterval(bgTimer);
+        bgTimer = null;
+      }
+      try {
+        const data = await api("/api/backgrounds");
+        bgUrls = (data.backgrounds || []).map((b) => b.url).filter(Boolean);
+      } catch (_) {
+        bgUrls = [];
+      }
+      if (!bgUrls.length) {
+        if (bgRotator) bgRotator.classList.remove("active");
+        return;
+      }
+      bgIndex = 0;
+      showBackground(bgUrls[0]);
+      if (bgUrls.length > 1) {
+        bgTimer = setInterval(advanceBackground, BG_ROTATE_MS);
+      }
+    }
+
     function renderQueue(data) {
       const np = data.nowPlaying;
       // Prefer top-level progress (same payload as Discord status) when present.
@@ -753,6 +860,14 @@
         ? `<strong>Сейчас:</strong> ${escapeHtml(np.title)}` +
           (timeLabel ? `<span class="time">${escapeHtml(timeLabel)}</span>` : "")
         : "<span>Сейчас: —</span>";
+
+      // Nice-to-have: advance background when the now-playing track changes.
+      // RU: Приятное дополнение: сменить фон при смене текущего трека.
+      const npId = np && np.trackId ? np.trackId : null;
+      if (npId && npId !== lastNowPlayingId && lastNowPlayingId !== null) {
+        advanceBackground();
+      }
+      lastNowPlayingId = npId;
 
       queueList.innerHTML = "";
       const items = data.queue || [];
@@ -1029,6 +1144,7 @@
     }
 
     async function boot() {
+      await initBackgrounds();
       await refreshSettings();
       await refreshTracks();
       await refreshQueue();

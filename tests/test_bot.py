@@ -38,7 +38,7 @@ def bot_pair(tmp_library, monkeypatch):
     RU: Собирает выключенный DiscordBotService с временной библиотекой + очередью.
     """
     monkeypatch.delenv("DISCORD_TOKEN", raising=False)
-    upload_dir, db_path = tmp_library
+    upload_dir, db_path, _backgrounds_dir = tmp_library
     sounds = SoundManager(upload_dir=upload_dir, db_path=db_path)
     queue = QueueService()
     bot = DiscordBotService(queue=queue, sounds=sounds)
@@ -116,7 +116,7 @@ def test_defaults_from_env(tmp_library, monkeypatch):
     monkeypatch.setenv("DISCORD_TOKEN", "unit-test-placeholder")
     monkeypatch.setenv("DISCORD_GUILD_ID", "111")
     monkeypatch.setenv("DISCORD_VOICE_CHANNEL_ID", "222")
-    upload_dir, db_path = tmp_library
+    upload_dir, db_path, _backgrounds_dir = tmp_library
     bot = DiscordBotService(
         queue=QueueService(),
         sounds=SoundManager(upload_dir=upload_dir, db_path=db_path),
@@ -135,7 +135,7 @@ def test_invalid_discord_env_ids_are_ignored(tmp_library, monkeypatch):
     monkeypatch.setenv("DISCORD_TOKEN", "unit-test-placeholder")
     monkeypatch.setenv("DISCORD_GUILD_ID", "abc")
     monkeypatch.setenv("DISCORD_VOICE_CHANNEL_ID", "not-a-number")
-    upload_dir, db_path = tmp_library
+    upload_dir, db_path, _backgrounds_dir = tmp_library
     bot = DiscordBotService(
         queue=QueueService(),
         sounds=SoundManager(upload_dir=upload_dir, db_path=db_path),

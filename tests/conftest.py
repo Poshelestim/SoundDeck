@@ -61,13 +61,15 @@ def _mock_discord_client(monkeypatch):
 
 @pytest.fixture
 def tmp_library(tmp_path: Path):
-    """Provide isolated upload_dir + db_path under pytest tmp_path.
-    RU: Даёт изолированные upload_dir + db_path под tmp_path pytest.
+    """Provide isolated upload_dir + db_path + backgrounds_dir under pytest tmp_path.
+    RU: Даёт изолированные upload_dir + db_path + backgrounds_dir под tmp_path pytest.
     """
     upload_dir = tmp_path / "uploads"
+    backgrounds_dir = tmp_path / "backgrounds"
     db_path = tmp_path / "sounddeck.db"
     upload_dir.mkdir()
-    return upload_dir, db_path
+    backgrounds_dir.mkdir()
+    return upload_dir, db_path, backgrounds_dir
 
 
 @pytest.fixture
@@ -77,7 +79,7 @@ def sound_manager(tmp_library):
     """
     from sound_manager import SoundManager
 
-    upload_dir, db_path = tmp_library
+    upload_dir, db_path, _backgrounds_dir = tmp_library
     return SoundManager(upload_dir=upload_dir, db_path=db_path)
 
 
@@ -132,15 +134,16 @@ def sample_track(sound_manager, wav_file_storage):
 
 @pytest.fixture
 def flask_client(tmp_library):
-    """Flask test client bound to temp upload/db; Discord bot not started.
-    RU: Flask test client на временных upload/db; Discord-бот не запускается.
+    """Flask test client bound to temp upload/db/backgrounds; Discord bot not started.
+    RU: Flask test client на временных upload/db/backgrounds; Discord-бот не запускается.
     """
     import app as app_module
 
-    upload_dir, db_path = tmp_library
+    upload_dir, db_path, backgrounds_dir = tmp_library
     flask_app = app_module.create_app(
         upload_dir=upload_dir,
         db_path=db_path,
+        backgrounds_dir=backgrounds_dir,
         start_bot=False,
     )
     flask_app.config["TESTING"] = True
