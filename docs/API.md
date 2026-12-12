@@ -37,6 +37,27 @@ List library tracks. Filter and sort always apply; pagination is optional (SOU-2
 GET /api/tracks?sort=name&page=1&limit=50
 ```
 
+### `GET /api/tracks/suggest-tags` (SOU-34)
+
+Suggest **existing** library tags from a filename and/or nickname (upload helper).
+
+**Query:** `filename`, `nickname` (either may be omitted/empty). Matching is case-insensitive token-based (`_`/`-` etc. as boundaries); multi-word library tags match contiguous token sequences. Response uses library spellings.
+
+```http
+GET /api/tracks/suggest-tags?filename=meme_sfx.mp3&nickname=Funny%20SFX
+```
+
+```json
+{
+  "ok": true,
+  "suggestedTags": ["sfx", "funny"],
+  "filename": "meme_sfx.mp3",
+  "nickname": "Funny SFX"
+}
+```
+
+Advisory only — clients must **not** auto-apply into the tags field or on save without user confirmation.
+
 ### `POST /api/tracks`
 
 Multipart upload. Form fields: `file` (required), optional `nickname`, `tags` (comma-separated).
@@ -224,20 +245,6 @@ Prefer `python scripts/run_watchdog.py` or Compose (`SOUNDDECK_WATCHDOG=1` + `re
 | Pending queue | **15** | `409` `queue_full` |
 
 See also README **Hard limits**.
-
----
-
-## Pending open PRs
-
-Documented here so operators know what is **not** on `main` yet. Do not call these as stable until merged.
-
-### Suggest tags — [PR #42](https://github.com/Poshelestim/SoundDeck/pull/42) (open, SOU-34)
-
-```http
-GET /api/tracks/suggest-tags?filename=&nickname=
-```
-
-Response: `{ "ok": true, "suggestedTags": [...], "filename", "nickname" }` — existing library tag spellings matched against filename stem / nickname (case-insensitive tokens). Advisory only; clients must not auto-apply without user confirmation.
 
 ---
 
