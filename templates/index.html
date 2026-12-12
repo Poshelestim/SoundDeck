@@ -340,6 +340,8 @@
               <input id="target-lufs" type="number" step="0.5" min="-50" max="0" value="-16" style="width:7rem;flex:0 0 auto;">
               <button id="btn-save-target-lufs" class="ghost" type="button">Сохранить</button>
             </div>
+            <!-- Batch loudness: own row + primary so it stays visible under the LUFS field.
+                 RU: Пакетный пересчёт: отдельная строка + primary, чтобы кнопка была видна под полем LUFS. -->
             <div class="row" style="margin-top:8px;">
               <button id="btn-recompute-volumes" class="primary" type="button">Пересчитать все</button>
             </div>
@@ -742,8 +744,14 @@
       } catch (e) { toast(e.message, true); }
     };
 
-    // Batch: FFmpeg loudnorm on every file → rewrite track.volume toward target.
-    // RU: Пакетно: FFmpeg loudnorm по каждому файлу → переписать track.volume под цель.
+    /**
+     * Batch: FFmpeg loudnorm on every file → rewrite track.volume toward target.
+     * Confirm first; disable the button while the (possibly slow) scan runs.
+     * Applies on next play — does not change mid-track Discord/preview gain.
+     * RU: Пакетно: FFmpeg loudnorm по каждому файлу → переписать track.volume под цель.
+     * Сначала confirm; кнопка disabled на время (возможно долгого) скана.
+     * Действует на следующем play — mid-track Discord/preview не трогает.
+     */
     document.getElementById("btn-recompute-volumes").onclick = async () => {
       const btn = document.getElementById("btn-recompute-volumes");
       if (!confirm("Пересчитать громкость всех треков под текущую цель LUFS?")) return;
