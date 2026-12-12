@@ -287,27 +287,35 @@ Legacy **file** bind-mount of `sounddeck.db` still works only if the host file a
 
 ### Pull from GHCR (VPS) / Скачать из GHCR
 
-CI publishes on every push to `main` and on git tags to **`ghcr.io/poshelestim/sounddeck`** (workflow: `.github/workflows/docker-publish.yml`). Package names on GHCR are lowercase.
+CI publishes on every push to `main` and on git tags matching `v*` to **`ghcr.io/poshelestim/sounddeck`** (workflow: `.github/workflows/docker-publish.yml`). Package names on GHCR are lowercase. The GHCR image tag mirrors the git tag name (e.g. git `v1.2.0` → image `:v1.2.0`).
 
-CI публикует образ при каждом push в `main` и на git-теги в **`ghcr.io/poshelestim/sounddeck`**. Имена пакетов в GHCR — в нижнем регистре.
+CI публикует образ при каждом push в `main` и на git-теги `v*` в **`ghcr.io/poshelestim/sounddeck`**. Имена пакетов в GHCR — в нижнем регистре. Тег образа совпадает с именем git-тега.
 
 **Image tags / теги образа** (each successful publish):
 
-| Tag | When |
-|-----|------|
-| `latest` | push to default branch (`main`) — keep using this for VPS |
-| `<run_number>` | every workflow run (`github.run_number`, e.g. `123`) |
+| Tag | When / use |
+|-----|------------|
+| `latest` | push to `main` — rolling tip for VPS |
+| `vX.Y.Z` | push of git tag `vX.Y.Z` — **release pin** (same string as the git tag) |
+| `<run_number>` | every workflow run (`github.run_number`, e.g. `123`) — **CI ordinal**, not a semver |
 | `sha-<short>` | every run (short commit SHA) |
-| `main` / git tag name | branch ref / git tag event |
+| `main` | branch ref on `main` pushes |
 
-Pin a known build with the ordinal number from the Actions run (or the GHCR package versions list):
+**Prefer for releases:** create and push a git tag; pull that exact version:
 
-Закрепить известную сборку — номер запуска Actions (`run_number`) или список версий пакета в GHCR:
+**Для релизов:** создайте и запушьте git-тег; тяните ту же версию:
 
 ```bash
-docker pull ghcr.io/poshelestim/sounddeck:123
-IMAGE=ghcr.io/poshelestim/sounddeck:123 docker compose up -d
+git tag v1.2.0
+git push origin v1.2.0
+# after Actions finishes:
+docker pull ghcr.io/poshelestim/sounddeck:v1.2.0
+IMAGE=ghcr.io/poshelestim/sounddeck:v1.2.0 docker compose up -d
 ```
+
+**Vs `run_number`:** use `:vX.Y.Z` when you tagged a release; use `:<run_number>` to pin an untagged CI build from the Actions run / GHCR versions list (not a product version).
+
+**Vs `run_number`:** `:vX.Y.Z` — релизный тег; `:<run_number>` — порядковый номер CI-сборки без semver.
 
 1. **Make the package visible** (first publish only): GitHub → Packages → `sounddeck` → Package settings → change visibility to **Public**, or keep Private and use a PAT with `read:packages` for `docker login`.
 
@@ -319,16 +327,16 @@ IMAGE=ghcr.io/poshelestim/sounddeck:123 docker compose up -d
    docker pull ghcr.io/poshelestim/sounddeck:latest
    ```
 
-   Build number (Actions `run_number`) / номер сборки:
+   Git tag / release (after `git push origin v1.2.0`):
+
+   ```bash
+   docker pull ghcr.io/poshelestim/sounddeck:v1.2.0
+   ```
+
+   Build number (Actions `run_number`, not a release) / номер сборки CI:
 
    ```bash
    docker pull ghcr.io/poshelestim/sounddeck:123
-   ```
-
-   Tag / version example (after pushing a git tag):
-
-   ```bash
-   docker pull ghcr.io/poshelestim/sounddeck:v1.0.0
    ```
 
    Private package login (PAT or `GITHUB_TOKEN` with `read:packages`):
