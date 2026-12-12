@@ -19,6 +19,9 @@ ALLOWED_EXTENSIONS = {".mp3", ".wav", ".flac", ".m4a"}
 # Default max multipart upload size (50 MiB). Override via SOUNDDECK_MAX_UPLOAD_BYTES.
 # RU: Макс. размер multipart-загрузки по умолчанию (50 МиБ). Override — SOUNDDECK_MAX_UPLOAD_BYTES.
 DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+# Sentinel: SOUNDDECK_MAX_UPLOAD_BYTES=-1 → no size cap (Flask MAX_CONTENT_LENGTH=None).
+# RU: Сентинел: SOUNDDECK_MAX_UPLOAD_BYTES=-1 → без лимита размера (Flask MAX_CONTENT_LENGTH=None).
+UNLIMITED_MAX_UPLOAD_BYTES = -1
 ENV_MAX_UPLOAD_BYTES = "SOUNDDECK_MAX_UPLOAD_BYTES"
 # Backward-compatible alias: documented default (not the live env-resolved value).
 # RU: Совместимый алиас: задокументированный default (не live значение из env).
@@ -60,10 +63,12 @@ def resolve_max_upload_bytes(raw: str | None = None) -> int:
     RU: Парсит ``SOUNDDECK_MAX_UPLOAD_BYTES`` (байты); default — ``DEFAULT_MAX_UPLOAD_BYTES``.
 
     Used by Flask ``MAX_CONTENT_LENGTH`` and ``SoundManager`` size checks so both
-    share one knob. Empty / missing / non-integer / ≤0 → default (and a warning
-    when a bad value was explicitly set).
+    share one knob. ``-1`` → ``UNLIMITED_MAX_UPLOAD_BYTES`` (no cap). Empty /
+    missing / non-integer / ``0`` / other negatives → default (warning on bad
+    explicit values).
     RU: Flask ``MAX_CONTENT_LENGTH`` и проверка размера в ``SoundManager`` делят
-    один рычаг. Пусто / нет / не int / ≤0 → default (и warning при явном мусоре).
+    один рычаг. ``-1`` → ``UNLIMITED_MAX_UPLOAD_BYTES`` (без потолка). Пусто /
+    нет / не int / ``0`` / другие отрицательные → default (warning при мусоре).
     """
     if raw is None:
         raw = os.getenv(ENV_MAX_UPLOAD_BYTES)
@@ -82,15 +87,24 @@ def resolve_max_upload_bytes(raw: str | None = None) -> int:
             DEFAULT_MAX_UPLOAD_BYTES,
         )
         return DEFAULT_MAX_UPLOAD_BYTES
+    if value == UNLIMITED_MAX_UPLOAD_BYTES:
+        return UNLIMITED_MAX_UPLOAD_BYTES
     if value <= 0:
         logger.warning(
-            "Non-positive %s=%r; using default %s bytes",
+            "Non-positive %s=%r; using default %s bytes (use -1 for unlimited)",
             ENV_MAX_UPLOAD_BYTES,
             raw,
             DEFAULT_MAX_UPLOAD_BYTES,
         )
         return DEFAULT_MAX_UPLOAD_BYTES
     return value
+
+
+def is_upload_unlimited(max_bytes: int) -> bool:
+    """True when upload size checks / Flask body cap should be disabled.
+    RU: True, когда проверку размера / лимит тела Flask нужно отключить.
+    """
+    return int(max_bytes) == UNLIMITED_MAX_UPLOAD_BYTES
 
 
 def format_max_upload_error(max_bytes: int) -> str:
@@ -147,13 +161,13 @@ class SoundManager:
         On open, removes orphan audio files in ``upload_dir`` with no DB row
         (e.g. left by a hard kill mid-upload during restart — SOU-24).
         ``max_upload_bytes`` defaults to ``resolve_max_upload_bytes()`` (env
-        ``SOUNDDECK_MAX_UPLOAD_BYTES``, else 50 MiB).
+        ``SOUNDDECK_MAX_UPLOAD_BYTES``, else 50 MiB; ``-1`` = unlimited).
         RU: Создаёт ``upload_dir`` и родительский каталог ``db_path``, чтобы
         Docker volume вроде ``/data/sounddeck.db`` работал при пустом ``/data``.
         При открытии удаляет сиротские аудиофайлы в ``upload_dir`` без строки БД
         (напр. после hard kill mid-upload при restart — SOU-24).
         ``max_upload_bytes`` по умолчанию — ``resolve_max_upload_bytes()`` (env
-        ``SOUNDDECK_MAX_UPLOAD_BYTES``, иначе 50 МиБ).
+        ``SOUNDDECK_MAX_UPLOAD_BYTES``, иначе 50 МиБ; ``-1`` = без лимита).
         """
         self.upload_dir = Path(upload_dir)
         self.db_path = Path(db_path)
@@ -938,19 +952,20 @@ class SoundManager:
                 400,
             )
 
-        # Bound size when stream supports seeking (limit from env / ctor).
-        # RU: Ограничиваем размер, если поток поддерживает seek (лимит из env / ctor).
-        try:
-            file_storage.stream.seek(0, 2)
-            size = file_storage.stream.tell()
-            file_storage.stream.seek(0)
-            if size > self.max_upload_bytes:
-                raise SoundManagerError(
-                    format_max_upload_error(self.max_upload_bytes),
-                    400,
-                )
-        except (OSError, AttributeError):
-            pass
+        # Bound size when stream supports seeking (skipped when unlimited / -1).
+        # RU: Ограничиваем размер при seek (пропуск при unlimited / -1).
+        if not is_upload_unlimited(self.max_upload_bytes):
+            try:
+                file_storage.stream.seek(0, 2)
+                size = file_storage.stream.tell()
+                file_storage.stream.seek(0)
+                if size > self.max_upload_bytes:
+                    raise SoundManagerError(
+                        format_max_upload_error(self.max_upload_bytes),
+                        400,
+                    )
+            except (OSError, AttributeError):
+                pass
 
         # Reject byte-identical uploads before writing a second copy to disk.
         # RU: Отклоняем байт-идентичные загрузки до записи второй копии на диск.

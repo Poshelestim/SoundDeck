@@ -22,7 +22,12 @@ from restart_control import (
     restart_armed,
     schedule_process_exit,
 )
-from sound_manager import SoundManager, SoundManagerError, resolve_max_upload_bytes
+from sound_manager import (
+    SoundManager,
+    SoundManagerError,
+    is_upload_unlimited,
+    resolve_max_upload_bytes,
+)
 
 load_dotenv()
 
@@ -127,10 +132,14 @@ def create_app(
     flask_app = Flask(__name__)
     # Multipart / request body cap — same knob as SoundManager (SOU-53).
     # Default 50 MiB via SOUNDDECK_MAX_UPLOAD_BYTES / resolve_max_upload_bytes().
+    # -1 → unlimited (Flask MAX_CONTENT_LENGTH=None).
     # RU: Лимит multipart / тела запроса — тот же рычаг, что у SoundManager (SOU-53).
     # Default 50 МиБ через SOUNDDECK_MAX_UPLOAD_BYTES / resolve_max_upload_bytes().
+    # -1 → без лимита (Flask MAX_CONTENT_LENGTH=None).
     max_upload_bytes = resolve_max_upload_bytes()
-    flask_app.config["MAX_CONTENT_LENGTH"] = max_upload_bytes
+    flask_app.config["MAX_CONTENT_LENGTH"] = (
+        None if is_upload_unlimited(max_upload_bytes) else max_upload_bytes
+    )
     # Bind host used by restart ACL (loopback-only vs Docker 0.0.0.0) — SOU-24.
     # RU: Host bind для ACL restart (только loopback vs Docker 0.0.0.0) — SOU-24.
     flask_app.config["SOUNDDECK_BIND_HOST"] = os.getenv("FLASK_HOST", "127.0.0.1")
