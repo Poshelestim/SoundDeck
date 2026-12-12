@@ -1,6 +1,7 @@
-# SoundDeck — preferred Docker Compose layout (SOU-46).
+# SoundDeck — preferred Docker Compose layout (SOU-46/47).
 # Uses a *directory* volume for SQLite + uploads + backgrounds (avoids the
 # missing-host-file bind-mount that turns sounddeck.db into a directory).
+# Local `python app.py` defaults match the same relative layout under ./data/.
 #
 # Quick start:
 #   cp .env.example .env   # set DISCORD_TOKEN=
@@ -10,6 +11,7 @@
 # Token: Compose loads `.env` next to this file for ${DISCORD_TOKEN} interpolation,
 # and also injects it into the container via env_file (when present).
 # Override image (VPS / GHCR): IMAGE=ghcr.io/poshelestim/sounddeck:latest docker compose up -d
+# Legacy root uploads/backgrounds/db →: python scripts/migrate_to_data_dir.py
 
 services:
   sounddeck:

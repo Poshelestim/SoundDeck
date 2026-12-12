@@ -18,17 +18,25 @@ htmlcov
 .env
 .env.*
 !.env.example
-sounddeck.db
-sounddeck.db-*
-uploads/*
-!uploads/.gitkeep
-backgrounds/*
-!backgrounds/.gitkeep
-!backgrounds/README.md
+# Runtime data (host/volume); keep tracked placeholders out of the image layers.
+# RU: Runtime-данные (host/volume); tracked placeholders не в слоях образа.
+data/uploads/*
+!data/uploads/.gitkeep
+data/backgrounds/*
+!data/backgrounds/.gitkeep
+!data/backgrounds/README.md
+data/sounddeck.db
+data/sounddeck.db-*
+# Legacy root paths if still present on the build host.
+# RU: Старые корневые пути, если ещё есть на host сборки.
+/sounddeck.db
+/sounddeck.db-*
+/uploads/
+/backgrounds/
 docs
 *.md
 !README.md
-!backgrounds/README.md
+!data/backgrounds/README.md
 .cursor
 .cursorignore
 .cursorindexingignore

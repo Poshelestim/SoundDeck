@@ -1,8 +1,8 @@
 # SoundDeck Handoff
 
 Date: 2026-12-12 (Europe/Moscow)  
-Merged: [PR #8](https://github.com/Poshelestim/SoundDeck/pull/8) (v1 core), [PR #9](https://github.com/Poshelestim/SoundDeck/pull/9) (silent voice / pump), [PR #10](https://github.com/Poshelestim/SoundDeck/pull/10) (handoff), [PR #11](https://github.com/Poshelestim/SoundDeck/pull/11) (RAM / task storm), [PR #12](https://github.com/Poshelestim/SoundDeck/pull/12) (auto-leave empty VC), [PR #13](https://github.com/Poshelestim/SoundDeck/pull/13) (volume / LUFS), [PR #14](https://github.com/Poshelestim/SoundDeck/pull/14) (random enqueue), [PR #15](https://github.com/Poshelestim/SoundDeck/pull/15) (sort / tag filter), [PR #16](https://github.com/Poshelestim/SoundDeck/pull/16) (now-playing duration)  
-`main` tip (as of handoff): `0f63049` (`0f630494d29b66c109b764a9bd269e64fc1bc302`)  
+Merged: [PR #8](https://github.com/Poshelestim/SoundDeck/pull/8) (v1 core), [PR #9](https://github.com/Poshelestim/SoundDeck/pull/9) (silent voice / pump), [PR #10](https://github.com/Poshelestim/SoundDeck/pull/10) (handoff), [PR #11](https://github.com/Poshelestim/SoundDeck/pull/11) (RAM / task storm), [PR #12](https://github.com/Poshelestim/SoundDeck/pull/12) (auto-leave empty VC), [PR #13](https://github.com/Poshelestim/SoundDeck/pull/13) (volume / LUFS), [PR #14](https://github.com/Poshelestim/SoundDeck/pull/14) (random enqueue), [PR #15](https://github.com/Poshelestim/SoundDeck/pull/15) (sort / tag filter), [PR #16](https://github.com/Poshelestim/SoundDeck/pull/16) (now-playing duration); later Docker/GHCR/autofill/SQLite mkdir on `main`  
+`main` tip (refresh after SOU-47): see latest `origin/main`  
 Plan: Cursor Project store `plans/soundboard.plan.md` (not in this repo)  
 Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in this repo)
 
@@ -10,9 +10,9 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 
 ## 1. Цель
 
-Локальный SoundDeck v1: Flask UI + SQLite/`uploads`, очередь в памяти, Discord voice bot (discord.py + FFmpeg), без auth/slash-команд. Канал из UI, nickname rename, теги, per-track volume / LUFS, random enqueue, library filter/sort, now-playing duration. Backlog GitHub issues #1–#7 + tracker SOU-18/19/20 как дети SOU-1.
+Локальный SoundDeck v1: Flask UI + SQLite/`data/uploads`, очередь в памяти, Discord voice bot (discord.py + FFmpeg), без auth/slash-команд. Канал из UI, nickname rename, теги, per-track volume / LUFS, random enqueue, library filter/sort, now-playing duration. Backlog GitHub issues #1–#7 + tracker SOU-18/19/20 как дети SOU-1.
 
-Стек без изменений: Flask + SQLite + uploads, discord.py/FFmpeg, localhost, без auth в v1.
+Стек без изменений: Flask + SQLite + `data/` (uploads/backgrounds/db), discord.py/FFmpeg, localhost, без auth в v1.
 
 ---
 
@@ -33,9 +33,10 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 | Voice commands optional (SOU-19) | **Queued** — after chat commands |
 | Auto-join when humans present (SOU-20) | **Queued** — pairs with existing auto-leave |
 | Discord OAuth (SOU-4 / issue #3) | **Queued** — deferred |
-| Docker / install (SOU-7 / issue #6) | **Queued** |
+| Docker / install (SOU-7 / issue #6) | **Done** — Dockerfile + compose + GHCR + entrypoint (SOU-44/46) |
+| Data folder layout (SOU-47) | **In PR** — defaults `data/sounddeck.db`, `data/uploads/`, `data/backgrounds/`; keep `SOUNDDECK_*`; migrate script |
 | README polish (SOU-8 / issue #7) | **Queued** |
-| Тесты | **Актуальны** through #16 (`test_bot`, `test_loudness`, `test_media_duration`, filter/random/API); Selenium UI test often **skipped** in cloud CI |
+| Тесты | **Актуальны** through Docker/data-layout (`test_docker_paths`, `test_data_layout`, …); Selenium UI test often **skipped** in cloud CI |
 
 **UI note:** ▶ next to a track = **browser preview**; Discord playback goes through **«В очередь»** (enqueue) or **«Случайный»**, not the preview button.
 
@@ -56,6 +57,9 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 | `templates/index.html` | UI: library filter/sort chips, volume/LUFS, random, queue, askText modal, ▶ preview vs «В очередь», now-playing time |
 | `tests/` | `test_api`, `test_bot`, `test_queue_service`, `test_sound_manager`, `test_loudness`, `test_media_duration`, `test_four_bugs`, `test_ui_tags_modal` |
 | `requirements.txt`, `.env.example`, `README.md`, `pytest.ini` | deps (`davey>=0.1.7,<0.2`) / config / docs / pytest |
+| `data/` | Default local SQLite + uploads + backgrounds (SOU-47); Compose mounts `./data` → `/data` |
+| `scripts/migrate_to_data_dir.py` | One-shot move from legacy root `uploads/` / `backgrounds/` / `sounddeck.db` |
+| `Dockerfile`, `docker-compose.yml`, `docker-entrypoint.sh` | Image + preferred data-dir volume + `SOUNDDECK_*` |
 
 Store (не в git): plan, preferences, test inventory, handoff source in Cursor Project store. This file is the repo mirror.
 
@@ -72,6 +76,7 @@ Store (не в git): plan, preferences, test inventory, handoff source in Cursor
 - **Random enqueue (PR #14):** «Случайный» API + UI button to enqueue a random library track.
 - **Sort / tag filter (PR #15):** library tag filter chips + sort options; random enqueue respects selected tag filter.
 - **Now-playing duration (PR #16):** ffprobe duration at Discord play start (`media_duration.py`); progress on queue/Discord status APIs; elapsed/total in UI.
+- **Data folder layout (SOU-47):** local defaults `data/sounddeck.db`, `data/uploads/`, `data/backgrounds/` (align with Docker `./data`); keep `SOUNDDECK_*` overrides; `scripts/migrate_to_data_dir.py` for old root paths.
 - **Local Discord setup (SOU-2):** Developer Portal bot created; token in local `.env` (not committed); FFmpeg installed; bot online.
 
 ---
@@ -82,7 +87,7 @@ Store (не в git): plan, preferences, test inventory, handoff source in Cursor
 2. **Activate** — Windows: `.venv\Scripts\activate`; Unix: `source .venv/bin/activate`
 3. **Deps / Зависимости** — `pip install -r requirements.txt`
 4. **Env** — `cp .env.example .env`; set `DISCORD_TOKEN` (and optional guild/channel defaults). Do not commit `.env` / secrets.
-5. **Run / Запуск** — `python app.py`; open `http://127.0.0.1:5000`. Needs **Python 3.10+**, **FFmpeg on PATH**, bot **Connect + Speak**. Without `DISCORD_TOKEN`, library + queue UI still work; Discord controls stay disabled.
+5. **Run / Запуск** — `python app.py`; open `http://127.0.0.1:5000`. Needs **Python 3.10+**, **FFmpeg on PATH**, bot **Connect + Speak**. Without `DISCORD_TOKEN`, library + queue UI still work; Discord controls stay disabled. Data defaults under `data/` (override via `SOUNDDECK_*`). Legacy root → `python scripts/migrate_to_data_dir.py`.
 6. **Tests / Тесты** — `python -m pytest -q --timeout=10` (hermetic; Discord mocked). Details: repo `README.md`.
 7. **Windows agent-shell FFmpeg PATH** — Discord can be **ready** but play fails with `ffmpeg was not found` after a restart from an agent shell.
    - **Symptom / Симптом:** bot online / API `ready`, enqueue/play → `ClientException: ffmpeg was not found`.

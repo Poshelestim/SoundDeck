@@ -23,12 +23,15 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("sounddeck")
 
 BASE_DIR = Path(__file__).resolve().parent
+# Local defaults live under data/ (aligned with Docker ./data → /data).
+# RU: Локальные defaults под data/ (как Docker ./data → /data).
+DATA_DIR = BASE_DIR / "data"
 
 # Module-level handles rebound by create_app() / tests.
 # RU: Модульные хендлы, которые create_app()/тесты переназначают.
-UPLOAD_DIR = BASE_DIR / "uploads"
-BACKGROUNDS_DIR = BASE_DIR / "backgrounds"
-DB_PATH = BASE_DIR / "sounddeck.db"
+UPLOAD_DIR = DATA_DIR / "uploads"
+BACKGROUNDS_DIR = DATA_DIR / "backgrounds"
+DB_PATH = DATA_DIR / "sounddeck.db"
 # Allowed background extensions → MIME (case-insensitive listing/serve).
 # RU: Разрешённые расширения фонов → MIME (список/отдача без учёта регистра).
 BACKGROUND_MIME_TYPES = {
@@ -72,27 +75,27 @@ def create_app(
     """Build (or rebuild) the Flask app and shared services.
     RU: Собирает (или пересобирает) Flask-приложение и общие сервисы.
 
-    Tests pass temporary upload/db/backgrounds paths. Production uses defaults under BASE_DIR.
-    RU: В тестах — временные пути upload/db/backgrounds; в проде — значения по умолчанию под BASE_DIR.
+    Tests pass temporary upload/db/backgrounds paths. Production defaults: data/ under BASE_DIR.
+    RU: В тестах — временные пути upload/db/backgrounds; в проде — defaults под BASE_DIR/data/.
     """
     global UPLOAD_DIR, BACKGROUNDS_DIR, DB_PATH, sounds, queue, bot, app
 
-    # Explicit args win; else SOUNDDECK_* env (Docker data-dir mounts); else BASE_DIR.
-    # RU: Явные args важнее; иначе SOUNDDECK_* env (Docker data-dir); иначе BASE_DIR.
+    # Explicit args win; else SOUNDDECK_* env (Docker mounts); else data/ under BASE_DIR.
+    # RU: Явные args важнее; иначе SOUNDDECK_* env (Docker); иначе data/ под BASE_DIR.
     UPLOAD_DIR = Path(
         upload_dir
         if upload_dir is not None
-        else (os.getenv("SOUNDDECK_UPLOAD_DIR") or BASE_DIR / "uploads")
+        else (os.getenv("SOUNDDECK_UPLOAD_DIR") or DATA_DIR / "uploads")
     )
     BACKGROUNDS_DIR = Path(
         backgrounds_dir
         if backgrounds_dir is not None
-        else (os.getenv("SOUNDDECK_BACKGROUNDS_DIR") or BASE_DIR / "backgrounds")
+        else (os.getenv("SOUNDDECK_BACKGROUNDS_DIR") or DATA_DIR / "backgrounds")
     )
     DB_PATH = Path(
         db_path
         if db_path is not None
-        else (os.getenv("SOUNDDECK_DB_PATH") or BASE_DIR / "sounddeck.db")
+        else (os.getenv("SOUNDDECK_DB_PATH") or DATA_DIR / "sounddeck.db")
     )
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     # Backgrounds dir is optional; create so users have a place to drop images.
@@ -686,8 +689,8 @@ def _register_routes(flask_app: Flask) -> None:
 
 
 def _startup() -> None:
-    """Prepare uploads/backgrounds/DB parent dirs and start the Discord bot for __main__.
-    RU: Готовит каталоги uploads/backgrounds/родитель БД и запускает Discord-бота.
+    """Prepare data/uploads, data/backgrounds, DB parent, then start Discord for __main__.
+    RU: Готовит data/uploads, data/backgrounds, родителя БД и запускает Discord для __main__.
     """
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     BACKGROUNDS_DIR.mkdir(parents=True, exist_ok=True)
