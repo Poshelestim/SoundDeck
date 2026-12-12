@@ -305,6 +305,20 @@ def _register_routes(flask_app: Flask) -> None:
         if has_auto_tags:
             raw_tags = data.get("autoFillTags", data.get("auto_fill_tags"))
             payload["autoFillTags"] = sounds.set_auto_fill_tags(raw_tags)
+        # Enabling auto-fill (or changing its tags while on) must refill now — do not
+        # wait for the next idle stall / queue notify (SOU-45).
+        # RU: Включение auto-fill (или смена тегов при вкл) дозаполняет сейчас — не ждать
+        # следующего idle stall / notify очереди (SOU-45).
+        fill_now = payload.get("autoFillQueue") is True or (
+            has_auto_tags and sounds.get_auto_fill_queue()
+        )
+        if fill_now:
+            try:
+                payload["autoFillEnqueued"] = bot.request_autofill()
+            except Exception:  # noqa: BLE001
+                # Settings already persisted; playback wake is best-effort.
+                # RU: Settings уже сохранены; пробуждение playback — best-effort.
+                payload["autoFillEnqueued"] = 0
         payload["settings"] = sounds.get_settings()
         return jsonify(payload)
 

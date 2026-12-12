@@ -1,10 +1,10 @@
-"""Auto-fill an empty pending play queue from the library (SOU-32).
-RU: Автозаполнение пустой ожидающей очереди из библиотеки (SOU-32).
+"""Auto-fill an empty pending play queue from the library (SOU-32 / SOU-45).
+RU: Автозаполнение пустой ожидающей очереди из библиотеки (SOU-32 / SOU-45).
 
-Triggered when playback would otherwise stall (idle pump with empty pending),
-not while a track is still playing with an empty pending list.
-RU: Срабатывает, когда воспроизведение иначе остановится (idle pump при пустом
-pending), а не пока трек ещё играет при пустом pending.
+Triggered from the idle pump (stall prevention) and from queue-change / settings
+enable paths so pending is topped up even while a track is still playing.
+RU: Срабатывает из idle pump (анти-простой) и из путей queue-change / включения
+в settings, чтобы pending добирался даже пока трек ещё играет.
 """
 
 from __future__ import annotations

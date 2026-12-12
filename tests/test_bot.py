@@ -343,10 +343,88 @@ def test_pump_autofills_empty_queue_when_enabled(bot_pair, wav_file_storage):
     voice.play.assert_called_once()
     snap = queue.snapshot()
     assert snap["nowPlaying"]["trackId"] == track["id"]
-    # Single-track library: fill then pop → pending empty, NP set.
-    # RU: Библиотека из одного трека: fill + pop → pending пуст, NP установлен.
+    # Disabled bot (no token): pop notify does not top-up; pending empty, NP set.
+    # RU: Выключенный бот (без токена): notify от pop не дозаполняет; pending пуст, NP есть.
     assert snap["queue"] == []
     assert queue_service_max == 15
+
+
+def test_queue_change_autofills_while_playing(bot_pair, wav_file_storage):
+    """Clearing pending mid-track with auto-fill on must top up without waiting for stall.
+    RU: Clear pending mid-track при вкл. auto-fill дозаполняет, не дожидаясь stall.
+    """
+    bot, queue, sounds = bot_pair
+    bot.token = "unit-test-placeholder"
+    sounds.add_track(wav_file_storage("a.wav"), nickname="A")
+    sounds.add_track(wav_file_storage("b.wav"), nickname="B")
+    sounds.set_auto_fill_queue(True)
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = True
+    voice.is_paused.return_value = False
+    bot._voice = voice
+    bot._loop = object()
+    bot._ready.set()
+    bot._stop_requested = False
+
+    # Seed then clear: clear's notify → _on_queue_change tops up while still "playing".
+    # RU: Заполняем и clear: notify от clear → _on_queue_change дозаполняет при "playing".
+    queue.enqueue(sounds.list_tracks()[0])
+    assert queue.pending_count() == 1
+    queue.clear(clear_now_playing=False)
+    assert queue.pending_count() == 2
+    voice.play.assert_not_called()
+
+
+def test_request_autofill_fills_and_nudges_when_idle(bot_pair, wav_file_storage):
+    """request_autofill enqueues when enabled and schedules pump while idle in VC.
+    RU: request_autofill ставит треки при вкл и планирует pump в idle VC.
+    """
+    bot, queue, sounds = bot_pair
+    bot.token = "unit-test-placeholder"
+    sounds.add_track(wav_file_storage("wake.wav"), nickname="Wake")
+    sounds.set_auto_fill_queue(True)
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = False
+    voice.is_paused.return_value = False
+    bot._voice = voice
+    bot._stop_requested = False
+
+    scheduled = []
+
+    def _capture_schedule():
+        scheduled.append(1)
+
+    bot._schedule_pump = _capture_schedule  # type: ignore[method-assign]
+    bot._loop = object()
+    bot._ready.set()
+
+    filled = bot.request_autofill()
+    assert filled == 1
+    assert queue.pending_count() == 1
+    # enqueue notify + nudge may each schedule once under the test double.
+    # RU: notify от enqueue и nudge могут каждый раз запланировать под тестовым double.
+    assert len(scheduled) >= 1
+
+
+def test_stop_clear_does_not_arm_wake_for_autofill(bot_pair, wav_file_storage):
+    """Stop's own queue clear must not set _wake_after_stop (avoids autofill restart).
+    RU: clear от Stop не должен ставить _wake_after_stop (без рестарта через autofill).
+    """
+    bot, queue, sounds = bot_pair
+    bot.token = "unit-test-placeholder"
+    sounds.add_track(wav_file_storage("x.wav"), nickname="X")
+    sounds.set_auto_fill_queue(True)
+    queue.enqueue(sounds.list_tracks()[0])
+    bot._loop = object()
+    bot._ready.set()
+    bot._stop_requested = True
+    bot._wake_after_stop = False
+    queue.clear(clear_now_playing=True)
+    bot._on_queue_change()
+    assert bot._wake_after_stop is False
+    assert queue.pending_count() == 0
 
 
 def test_pump_skips_missing_file(bot_pair):
@@ -737,8 +815,8 @@ def test_after_track_wakes_enqueue_missed_during_stop(bot_pair, tmp_path):
 
 
 def test_on_queue_change_records_wake_while_stopped(bot_pair):
-    """_on_queue_change during Stop sets _wake_after_stop instead of pumping.
-    RU: _on_queue_change во время Stop ставит _wake_after_stop вместо pump.
+    """_on_queue_change during Stop sets _wake_after_stop only when pending exists.
+    RU: _on_queue_change во время Stop ставит _wake_after_stop только если есть pending.
     """
     bot, queue, _ = bot_pair
     bot.token = "unit-test-placeholder"  # enable listener path
@@ -750,16 +828,31 @@ def test_on_queue_change_records_wake_while_stopped(bot_pair):
     voice.is_playing.return_value = False
     bot._voice = voice
 
+    # Empty pending (Stop's own clear): must NOT arm wake — avoids autofill restart.
+    # RU: Пустой pending (clear от Stop): wake НЕ ставим — без рестарта через autofill.
+    with patch("bot.asyncio.run_coroutine_threadsafe") as schedule:
+        bot._on_queue_change()
+    assert bot._wake_after_stop is False
+    schedule.assert_not_called()
+
+    queue.enqueue(
+        {
+            "id": "pending-during-stop",
+            "nickname": "Later",
+            "filename": "later.wav",
+            "path": "/tmp/later.wav",
+            "url": "/media/later.wav",
+        }
+    )
     with patch("bot.asyncio.run_coroutine_threadsafe") as schedule:
         bot._on_queue_change()
     assert bot._wake_after_stop is True
     schedule.assert_not_called()
-    assert queue.snapshot()["queue"] == []
 
 
 def test_on_queue_change_records_wake_while_hold_advance(bot_pair):
-    """_on_queue_change during delete hold records deferred wake instead of pumping.
-    RU: _on_queue_change во время hold delete запоминает deferred wake вместо pump.
+    """_on_queue_change during delete hold records deferred wake when pending exists.
+    RU: _on_queue_change во время hold delete запоминает deferred wake при наличии pending.
     """
     bot, queue, _ = bot_pair
     bot.token = "unit-test-placeholder"
@@ -771,6 +864,20 @@ def test_on_queue_change_records_wake_while_hold_advance(bot_pair):
     voice.is_playing.return_value = False
     bot._voice = voice
 
+    with patch("bot.asyncio.run_coroutine_threadsafe") as schedule:
+        bot._on_queue_change()
+    assert bot._wake_after_stop is False
+    schedule.assert_not_called()
+
+    queue.enqueue(
+        {
+            "id": "pending-during-hold",
+            "nickname": "Held",
+            "filename": "held.wav",
+            "path": "/tmp/held.wav",
+            "url": "/media/held.wav",
+        }
+    )
     with patch("bot.asyncio.run_coroutine_threadsafe") as schedule:
         bot._on_queue_change()
     assert bot._wake_after_stop is True

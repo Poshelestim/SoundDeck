@@ -197,6 +197,9 @@ def test_api_settings_auto_fill(flask_client):
     assert pdata["autoFillTags"] == ["sfx", "intro"]
     assert pdata["settings"]["autoFillQueue"] is True
     assert pdata["settings"]["autoFillTags"] == ["sfx", "intro"]
+    # Enable path reports how many were enqueued (0 here: empty library / no match).
+    # RU: Путь включения сообщает сколько поставлено (0 здесь: пустая библиотека / нет match).
+    assert pdata["autoFillEnqueued"] == 0
 
     # Snake_case aliases work too.
     # RU: Snake_case алиасы тоже работают.
@@ -209,6 +212,30 @@ def test_api_settings_auto_fill(flask_client):
     assert snake.get_json()["settings"]["autoFillTags"] == []
 
 
+def test_api_enable_autofill_enqueues_from_library(flask_client):
+    """PATCH autoFillQueue true immediately enqueues when the library has tracks.
+    RU: PATCH autoFillQueue true сразу ставит треки, если в библиотеке есть треки.
+    """
+    import io
+
+    up = flask_client.post(
+        "/api/tracks",
+        data={
+            "file": (io.BytesIO(make_wav_bytes()), "fill.wav"),
+            "nickname": "FillMe",
+        },
+        content_type="multipart/form-data",
+    )
+    assert up.status_code == 201
+    patched = flask_client.patch("/api/settings", json={"autoFillQueue": True})
+    assert patched.status_code == 200
+    body = patched.get_json()
+    assert body["autoFillQueue"] is True
+    assert body["autoFillEnqueued"] >= 1
+    q = flask_client.get("/api/queue").get_json()
+    assert len(q["queue"]) >= 1
+
+
 def test_index_has_auto_fill_toggle(flask_client):
     """Index HTML exposes the auto-fill checkbox and settings wiring.
     RU: index HTML содержит checkbox автозаполнения и привязку к settings.
@@ -219,3 +246,5 @@ def test_index_has_auto_fill_toggle(flask_client):
     assert "autoFillQueue" in html
     assert "autoFillTags" in html
     assert "syncAutoFillTagsFromFilter" in html
+    assert "renderAutoFillTagsHint" in html
+    assert "autoFillEnqueued" in html
