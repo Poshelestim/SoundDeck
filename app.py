@@ -268,6 +268,55 @@ def _parse_bool(raw, default: bool = False) -> bool:
     return str(raw).strip().lower() in {"1", "true", "yes", "on"}
 
 
+# Optional GET /api/tracks pagination (SOU-23). Omit both → full list.
+# RU: Опциональная пагинация GET /api/tracks (SOU-23). Без обоих → полный список.
+DEFAULT_PAGE_LIMIT = 50
+MAX_PAGE_LIMIT = 100
+
+
+def _parse_positive_int(raw, *, field: str) -> int:
+    """Parse a required positive integer query/form value.
+    RU: Парсит обязательное положительное целое из query/form.
+    """
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError) as exc:
+        raise SoundManagerError(f"{field} must be a positive integer", 400) from exc
+    if value < 1:
+        raise SoundManagerError(f"{field} must be a positive integer", 400)
+    return value
+
+
+def _parse_pagination(args) -> tuple[int, int] | None:
+    """Parse optional page/limit for GET /api/tracks.
+
+    Returns None when both are omitted (full-list / backward-compatible).
+    If either is present, pagination is on: missing page → 1, missing limit →
+    DEFAULT_PAGE_LIMIT. limit is capped at MAX_PAGE_LIMIT.
+
+    RU: Парсит опциональные page/limit для GET /api/tracks.
+    None, если оба опущены (полный список / обратно совместимо).
+    Если есть любой — пагинация: нет page → 1, нет limit → DEFAULT_PAGE_LIMIT.
+    limit ограничен MAX_PAGE_LIMIT.
+    """
+    raw_page = args.get("page")
+    raw_limit = args.get("limit")
+    if raw_page is None and raw_limit is None:
+        return None
+
+    page = 1 if raw_page is None else _parse_positive_int(raw_page, field="page")
+    if raw_limit is None:
+        limit = DEFAULT_PAGE_LIMIT
+    else:
+        limit = _parse_positive_int(raw_limit, field="limit")
+        if limit > MAX_PAGE_LIMIT:
+            raise SoundManagerError(
+                f"limit must be <= {MAX_PAGE_LIMIT}",
+                400,
+            )
+    return page, limit
+
+
 def _register_routes(flask_app: Flask) -> None:
     """Attach HTTP routes and error handlers to the Flask app.
     RU: Вешает HTTP-маршруты и обработчики ошибок на Flask-приложение.
@@ -302,21 +351,30 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.get("/api/tracks")
     def api_list_tracks():
-        """List library tracks as JSON; optional tag filter + sort query params.
+        """List library tracks as JSON; optional tag filter, sort, and pagination.
 
         Query:
           - tags / tag: comma-separated or repeated; OR-match (any selected tag)
           - sort: index | name | date | tag (default index)
+          - page / limit: optional; omit both for the full list. Either enables
+            pagination (page defaults to 1, limit to DEFAULT_PAGE_LIMIT). Response
+            then includes total, page, limit, pages. Filter/sort apply first.
 
         Response also includes `availableTags` (unique tags in the full library)
         so the UI can render filter chips even while a filter is active.
+        `total` is always the filtered count (before page slice).
 
-        RU: Список треков библиотеки в JSON; опциональный фильтр тегов + сортировка.
+        RU: Список треков библиотеки в JSON; опционально фильтр тегов, сортировка
+        и пагинация.
         Query:
           - tags / tag: через запятую или повтором; ИЛИ (любой выбранный тег)
           - sort: index | name | date | tag (по умолчанию index)
+          - page / limit: опционально; без обоих — полный список. Любой включает
+            пагинацию (page → 1, limit → DEFAULT_PAGE_LIMIT). Тогда в ответе
+            total, page, limit, pages. Сначала фильтр/сортировка.
         В ответе также `availableTags` (уникальные теги всей библиотеки),
         чтобы UI рисовал чипы фильтра даже при активном фильтре.
+        `total` — всегда число после фильтра (до среза страницы).
         """
         raw_tags: list[str] = []
         # Support ?tags=a,b and repeated ?tag=a&tag=b
@@ -336,16 +394,28 @@ def _register_routes(flask_app: Flask) -> None:
                 filter_tags.append(tag)
 
         sort = (request.args.get("sort") or SoundManager.SORT_INDEX).strip().lower()
+        pagination = _parse_pagination(request.args)
         tracks = sounds.list_tracks(tags=filter_tags or None, sort=sort)
-        return jsonify(
-            {
-                "ok": True,
-                "tracks": tracks,
-                "availableTags": sounds.list_all_tags(),
-                "sort": sort,
-                "filterTags": filter_tags,
-            }
-        )
+        total = len(tracks)
+        payload: dict = {
+            "ok": True,
+            "tracks": tracks,
+            "total": total,
+            "availableTags": sounds.list_all_tags(),
+            "sort": sort,
+            "filterTags": filter_tags,
+        }
+        if pagination is not None:
+            page, limit = pagination
+            # Ceiling pages; empty library → 0 pages.
+            # RU: Округление вверх; пустая библиотека → 0 страниц.
+            pages = (total + limit - 1) // limit if total else 0
+            start = (page - 1) * limit
+            payload["tracks"] = tracks[start : start + limit]
+            payload["page"] = page
+            payload["limit"] = limit
+            payload["pages"] = pages
+        return jsonify(payload)
 
     @flask_app.post("/api/tracks")
     def api_add_track():
