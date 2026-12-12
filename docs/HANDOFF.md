@@ -60,6 +60,7 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 | `data/` | Default local SQLite + uploads + backgrounds (SOU-47); Compose mounts `./data` → `/data` |
 | `scripts/migrate_to_data_dir.py` | One-shot move from legacy root `uploads/` / `backgrounds/` / `sounddeck.db` |
 | `scripts/run_watchdog.py`, `restart_control.py` | SOU-24: watchdog relaunch + localhost `/api/system/restart` (queue clears) |
+| `sound_manager.cleanup_orphan_uploads` | SOU-24: on open, delete `uploads/` audio with no DB row (mid-upload kill) |
 | `Dockerfile`, `docker-compose.yml`, `docker-entrypoint.sh` | Image + preferred data-dir volume + `SOUNDDECK_*` + watchdog arm |
 
 Store (не в git): plan, preferences, test inventory, handoff source in Cursor Project store. This file is the repo mirror.

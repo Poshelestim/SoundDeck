@@ -234,6 +234,40 @@ def test_create_app_clears_in_memory_queue(tmp_library, wav_file_storage):
     assert any(t["id"] == track["id"] for t in listed)
 
 
+def test_create_app_scrubs_orphan_uploads_on_relaunch(
+    tmp_library, wav_file_storage
+):
+    """create_app / restart drops orphan uploads left by mid-upload hard kill.
+    RU: create_app / restart удаляет сиротские uploads после hard kill mid-upload.
+
+    Committed library files stay; audio with no DB row is deleted on SoundManager open.
+    RU: Закоммиченные файлы библиотеки остаются; аудио без строки БД удаляется при open.
+    """
+    import app as app_module
+
+    upload_dir, db_path, backgrounds_dir = tmp_library
+    app_module.create_app(
+        upload_dir=upload_dir,
+        db_path=db_path,
+        backgrounds_dir=backgrounds_dir,
+        start_bot=False,
+    )
+    track = app_module.sounds.add_track(wav_file_storage("ok.wav"), nickname="Ok")
+    orphan = Path(upload_dir) / "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.flac"
+    orphan.write_bytes(b"fLaC orphan")
+    assert orphan.exists()
+
+    app_module.create_app(
+        upload_dir=upload_dir,
+        db_path=db_path,
+        backgrounds_dir=backgrounds_dir,
+        start_bot=False,
+    )
+    assert not orphan.exists()
+    assert Path(track["path"]).exists()
+    assert app_module.sounds.get_track(track["id"]) is not None
+
+
 def test_ui_exposes_restart_controls(flask_client):
     """Index HTML wires Перезапуск → POST /api/system/restart with queue warning.
     RU: Index HTML вяжет «Перезапуск» → POST /api/system/restart с предупреждением об очереди.
