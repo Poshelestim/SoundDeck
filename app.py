@@ -131,11 +131,11 @@ def create_app(
 
     flask_app = Flask(__name__)
     # Multipart / request body cap — same knob as SoundManager (SOU-53).
-    # Default 50 MiB via SOUNDDECK_MAX_UPLOAD_BYTES / resolve_max_upload_bytes().
-    # -1 → unlimited (Flask MAX_CONTENT_LENGTH=None).
+    # Default -1 (unlimited) via SOUNDDECK_MAX_UPLOAD_BYTES / resolve_max_upload_bytes().
+    # Unlimited → Flask MAX_CONTENT_LENGTH=None; positive → byte cap.
     # RU: Лимит multipart / тела запроса — тот же рычаг, что у SoundManager (SOU-53).
-    # Default 50 МиБ через SOUNDDECK_MAX_UPLOAD_BYTES / resolve_max_upload_bytes().
-    # -1 → без лимита (Flask MAX_CONTENT_LENGTH=None).
+    # Default -1 (без лимита) через SOUNDDECK_MAX_UPLOAD_BYTES / resolve_max_upload_bytes().
+    # Unlimited → Flask MAX_CONTENT_LENGTH=None; положительное → потолок в байтах.
     max_upload_bytes = resolve_max_upload_bytes()
     flask_app.config["MAX_CONTENT_LENGTH"] = (
         None if is_upload_unlimited(max_upload_bytes) else max_upload_bytes

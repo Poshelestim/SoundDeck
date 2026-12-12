@@ -80,10 +80,10 @@ Store (не в git): plan, preferences, test inventory, handoff source in Cursor
 - **Now-playing duration (PR #16):** ffprobe duration at Discord play start (`media_duration.py`); progress on queue/Discord status APIs; elapsed/total in UI.
 - **Data folder layout (SOU-47):** local defaults `data/sounddeck.db`, `data/uploads/`, `data/backgrounds/` (align with Docker `./data`); keep `SOUNDDECK_*` overrides; `scripts/migrate_to_data_dir.py` for old root paths.
 - **Duplicate upload hash (SOU-51):** SHA-256 `content_hash`; identical bytes → `409` `duplicate_track`.
-- **Hard limits docs + upload env (SOU-53):** README table; `SOUNDDECK_MAX_UPLOAD_BYTES` (default 50 MiB; `-1` = unlimited) for Flask + SoundManager.
+- **Hard limits docs + upload env (SOU-53):** README table; `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited; positive = byte cap) for Flask + SoundManager.
 - **Local Discord setup (SOU-2):** Developer Portal bot created; token in local `.env` (not committed); FFmpeg installed; bot online.
 
-**Hard limits (see README):** upload **50 MiB** (env override; `-1` unlimited); formats `.mp3/.wav/.flac/.m4a`; disk guard **1 GiB** free; queue pending **15**; volume **0–200%**; LUFS default **−16** (−50…0); duplicate SHA-256; auto-fill **off**.
+**Hard limits (see README):** upload default **unlimited** (`-1`; optional positive cap e.g. 50 MiB); formats `.mp3/.wav/.flac/.m4a`; disk guard **1 GiB** free; queue pending **15**; volume **0–200%**; LUFS default **−16** (−50…0); duplicate SHA-256; auto-fill **off**.
 
 ---
 
@@ -92,7 +92,7 @@ Store (не в git): plan, preferences, test inventory, handoff source in Cursor
 1. **venv** — `python -m venv .venv`
 2. **Activate** — Windows: `.venv\Scripts\activate`; Unix: `source .venv/bin/activate`
 3. **Deps / Зависимости** — `pip install -r requirements.txt`
-4. **Env** — `cp .env.example .env`; set `DISCORD_TOKEN` (and optional guild/channel defaults). Optional: `SOUNDDECK_MAX_UPLOAD_BYTES` (default `52428800` = 50 MiB; `-1` = unlimited). Do not commit `.env` / secrets.
+4. **Env** — `cp .env.example .env`; set `DISCORD_TOKEN` (and optional guild/channel defaults). Optional: `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` = unlimited; positive = byte cap). Do not commit `.env` / secrets.
 5. **Run / Запуск** — prefer `python scripts/run_watchdog.py` (SOU-24 UI restart); or `python app.py`; open `http://127.0.0.1:5000`. Needs **Python 3.10+**, **FFmpeg on PATH**, bot **Connect + Speak**. Without `DISCORD_TOKEN`, library + queue UI still work; Discord controls stay disabled. Data defaults under `data/` (override via `SOUNDDECK_*`). Legacy root → `python scripts/migrate_to_data_dir.py`. Restart: `POST /api/system/restart` + Compose `SOUNDDECK_WATCHDOG=1` / `restart: unless-stopped`; in-memory queue clears.
 6. **Tests / Тесты** — `python -m pytest -q --timeout=10` (hermetic; Discord mocked). Details: repo `README.md`.
 7. **Windows agent-shell FFmpeg PATH** — Discord can be **ready** but play fails with `ffmpeg was not found` after a restart from an agent shell.
