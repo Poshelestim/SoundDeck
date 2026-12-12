@@ -72,12 +72,12 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
 
    Если WinGet поставил FFmpeg, но новая оболочка его не видит — откройте **новый** терминал (обновление user PATH) или добавьте папку `bin` WinGet в `PATH` для сессии. На этой машине `bin` пакета обычно:
 
-   `C:\Users\nikit\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.1-full_build\bin`
+   `C:\Users\user\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.1-full_build\bin`
 
    Session prepend example / Пример для сессии:
 
    ```powershell
-   $env:Path = "C:\Users\nikit\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.1-full_build\bin;" + $env:Path
+   $env:Path = "C:\Users\user\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.1-full_build\bin;" + $env:Path
    ```
 
 6. **Run / Запуск**
@@ -112,7 +112,7 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
 
    - **Symptom / Симптом:** Discord bot is **ready**, but play fails after a restart from an agent shell with `ClientException: ffmpeg was not found` (`ffmpeg was not found`).
    - **Cause / Причина:** WinGet FFmpeg is on the *user* PATH; agent shells often omit user PATH entries.
-   - **Path / Путь (this machine):** `C:\Users\nikit\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.1-full_build\bin`
+   - **Path / Путь (this machine):** `C:\Users\user\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.1-full_build\bin`
    - **Fix / Фикс:** start/restart with machine+user PATH so `ffmpeg` resolves, or prepend that `bin` to `PATH` before `python app.py`:
 
      ```powershell
