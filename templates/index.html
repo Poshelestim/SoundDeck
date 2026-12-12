@@ -360,8 +360,8 @@
   </style>
 </head>
 <body>
-  <!-- Rotating backgrounds: jpg/jpeg/png/webp (empty folder → hidden, keep CSS gradient).
-       RU: Вращающиеся фоны: jpg/jpeg/png/webp (пустая папка → скрыто, остаётся CSS-градиент). -->
+  <!-- Rotating backgrounds: jpg/jpeg/png/webp/gif (empty folder → hidden, keep CSS gradient).
+       RU: Вращающиеся фоны: jpg/jpeg/png/webp/gif (пустая папка → скрыто, остаётся CSS-градиент). -->
   <div id="bg-rotator" class="bg-rotator" aria-hidden="true">
     <div id="bg-slide-a" class="bg-slide"></div>
     <div id="bg-slide-b" class="bg-slide"></div>
@@ -535,6 +535,7 @@
       ".jpeg": "image/jpeg",
       ".png": "image/png",
       ".webp": "image/webp",
+      ".gif": "image/gif",
     };
     let bgUrls = [];
     let bgIndex = 0;
@@ -843,8 +844,8 @@
     /**
      * Load /api/backgrounds and start timer rotation. Empty → keep CSS gradient.
      * RU: Грузит /api/backgrounds и стартует таймер. Пусто → оставляем CSS-градиент.
-     * Client keeps only URLs with allowed extensions (jpg/jpeg/png/webp).
-     * RU: Клиент оставляет только URL с разрешёнными расширениями (jpg/jpeg/png/webp).
+     * Client keeps only URLs with allowed extensions (jpg/jpeg/png/webp/gif).
+     * RU: Клиент оставляет только URL с разрешёнными расширениями (jpg/jpeg/png/webp/gif).
      */
     async function initBackgrounds() {
       if (bgTimer) {
