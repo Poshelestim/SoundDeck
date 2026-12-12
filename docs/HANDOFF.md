@@ -104,6 +104,26 @@ Store (не в git): plan, preferences, test inventory, handoff source in Cursor
 
 **Deploy notes:** prefer Compose (`./data` → `/data`, `.env` `DISCORD_TOKEN`); image uid-agnostic — run with `user:` / `--user` matching data-mount owner; GHCR `ghcr.io/poshelestim/sounddeck:latest` without local rebuild; `SOUNDDECK_WATCHDOG=1` + `restart: unless-stopped` for UI **Перезапуск**. Details: repo `README.md` Docker section.
 
+### Docker gotcha: missing `sounddeck.db` bind-mount → directory (SOU-46)
+
+**Problem / Проблема:** bind-mounting a host path that is meant to be the **SQLite file** (`…/sounddeck.db`) when that file does **not** exist yet → Docker creates an empty **directory** named `sounddeck.db` on the host and mounts it. SQLite then fails with `unable to open database file` (cannot open a directory as a DB). The container **entrypoint** (SOU-46) detects this and exits early:
+
+```text
+sounddeck: ERROR: SQLite path is a directory: …
+sounddeck: Docker creates a directory when the host file is missing.
+```
+
+See guard in `docker-entrypoint.sh` (`[ -d "$DB_PATH" ]` → exit 1). Same footgun called out in `.env.example` (Docker Compose comments) and `docker-compose.yml` header / volume comments.
+
+**Solution / Решение:**
+
+1. Mount the **data directory**, not a missing db *file*: `./data` → `/data` (Compose default: `${SOUNDDECK_DATA_DIR:-./data}:/data`).
+2. Set `SOUNDDECK_DB_PATH=/data/sounddeck.db` (Compose already does this, plus `SOUNDDECK_UPLOAD_DIR` / `SOUNDDECK_BACKGROUNDS_DIR` under `/data`).
+3. Prefer `mkdir -p data && docker compose up -d` so the app/entrypoint can create a real DB **file** under `/data`.
+4. If a mistaken **directory** already exists at the db path (host `data/sounddeck.db/` or a bare `./sounddeck.db/` from an old `-v` file mount), **remove that directory** (`rmdir` / `rm -rf` only if empty of real data — it should be empty), then restart so the app creates a real SQLite file. Do **not** bind-mount a missing file path again.
+
+Legacy file bind-mount of `sounddeck.db` only works if the host file already exists (`touch` first) — still prefer the directory volume.
+
 ---
 
 ## 5. Как запустить / How to run
