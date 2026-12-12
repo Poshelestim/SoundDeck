@@ -472,6 +472,13 @@
             <button id="btn-join" class="primary" type="button">Join</button>
             <button id="btn-leave" type="button">Leave</button>
           </div>
+          <!-- Self-deaf only (SOU-28): bot still plays; does not receive other users' voice. Not mute.
+               RU: Только self-deaf (SOU-28): бот играет; чужой voice не принимает. Не mute. -->
+          <label class="row" style="margin-top:12px;align-items:center;gap:8px;cursor:pointer;">
+            <input id="self-deaf" type="checkbox" checked>
+            <span>Self-deaf (не слушать канал)</span>
+          </label>
+          <p class="hint" style="margin:6px 0 0;">Бот продолжает играть, но не принимает голос других. Mute не используется.</p>
           <p id="discord-detail" class="hint" style="margin-top:12px;"></p>
           <div class="field" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line);">
             <label for="target-lufs">Цель громкости (LUFS)</label>
@@ -1016,6 +1023,13 @@
             ? "Бот готов. Выберите канал и нажмите Join."
             : "Скопируйте .env.example → .env и укажите DISCORD_TOKEN. Нужен FFmpeg в PATH.";
 
+      // Sync self-deaf checkbox from Discord status (SOU-28); not mute.
+      // RU: Синхронизируем checkbox self-deaf из Discord status (SOU-28); не mute.
+      const selfDeafToggle = document.getElementById("self-deaf");
+      if (selfDeafToggle && typeof status.selfDeaf === "boolean") {
+        selfDeafToggle.checked = status.selfDeaf;
+      }
+
       if (guilds) {
         guildsCache = guilds;
         const prevGuild = guildSelect.value || status.defaults?.guildId || "";
@@ -1292,6 +1306,25 @@
         await refreshDiscord();
         toast("Left voice");
       } catch (e) { toast(e.message, true); }
+    };
+
+    // Self-deaf toggle (SOU-28): POST /api/discord/self-deaf — never self-mute.
+    // RU: Переключатель self-deaf (SOU-28): POST /api/discord/self-deaf — без self-mute.
+    document.getElementById("self-deaf").onchange = async (e) => {
+      const enabled = !!e.target.checked;
+      try {
+        const data = await api("/api/discord/self-deaf", {
+          method: "POST",
+          body: JSON.stringify({ selfDeaf: enabled }),
+        });
+        const next = data.discord?.selfDeaf;
+        if (typeof next === "boolean") e.target.checked = next;
+        toast(enabled ? "Self-deaf: вкл" : "Self-deaf: выкл");
+        await refreshDiscord();
+      } catch (err) {
+        e.target.checked = !enabled;
+        toast(err.message, true);
+      }
     };
     /**
      * Enqueue one uniform-random track via POST /api/queue/random.

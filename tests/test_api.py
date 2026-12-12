@@ -1237,3 +1237,54 @@ def test_leave_without_token_ok(flask_client):
     res = flask_client.post("/api/discord/leave")
     assert res.status_code == 200
     assert res.get_json()["discord"]["enabled"] is False
+
+
+def test_discord_status_includes_self_deaf(flask_client):
+    """GET /api/discord/status exposes selfDeaf (default True; not mute) — SOU-28.
+    RU: GET /api/discord/status отдаёт selfDeaf (по умолчанию True; не mute) — SOU-28.
+    """
+    res = flask_client.get("/api/discord/status")
+    assert res.status_code == 200
+    assert res.get_json()["discord"]["selfDeaf"] is True
+
+
+def test_discord_self_deaf_api_without_token(flask_client):
+    """POST /api/discord/self-deaf remembers preference when bot is disabled.
+    RU: POST /api/discord/self-deaf запоминает предпочтение при выключенном боте.
+    """
+    missing = flask_client.post("/api/discord/self-deaf", json={})
+    assert missing.status_code == 400
+    assert "selfDeaf" in missing.get_json()["error"]
+
+    bad_type = flask_client.post("/api/discord/self-deaf", json={"selfDeaf": "yes"})
+    assert bad_type.status_code == 400
+
+    off = flask_client.post("/api/discord/self-deaf", json={"selfDeaf": False})
+    assert off.status_code == 200
+    body = off.get_json()
+    assert body["ok"] is True
+    assert body["discord"]["selfDeaf"] is False
+
+    # snake_case body alias
+    # RU: алиас тела в snake_case
+    on = flask_client.post("/api/discord/self-deaf", json={"self_deaf": True})
+    assert on.status_code == 200
+    assert on.get_json()["discord"]["selfDeaf"] is True
+
+    status = flask_client.get("/api/discord/status").get_json()
+    assert status["discord"]["selfDeaf"] is True
+
+
+def test_index_has_self_deaf_toggle(flask_client):
+    """Index HTML exposes the self-deaf checkbox and API wiring (not mute).
+    RU: index HTML содержит checkbox self-deaf и привязку к API (не mute).
+    """
+    html = flask_client.get("/").get_data(as_text=True)
+    assert 'id="self-deaf"' in html
+    assert "/api/discord/self-deaf" in html
+    assert "selfDeaf" in html
+    # Must not wire a self-mute control/API in this feature (comments may mention mute).
+    # RU: Не должно быть self-mute контрола/API в этой фиче (в комментариях mute можно упоминать).
+    assert 'id="self-mute"' not in html
+    assert "/api/discord/self-mute" not in html
+    assert "selfMute" not in html

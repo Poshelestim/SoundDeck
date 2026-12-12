@@ -782,6 +782,29 @@ def _register_routes(flask_app: Flask) -> None:
             return _error(str(exc), 400)
         return jsonify({"ok": True, "discord": status, **queue.snapshot()})
 
+    @flask_app.post("/api/discord/self-deaf")
+    def api_discord_self_deaf():
+        """Toggle Discord self-deaf only (bot still plays; never self-mute) — SOU-28.
+        RU: Переключает только Discord self-deaf (бот играет; без self-mute) — SOU-28.
+
+        Body: ``{"selfDeaf": true|false}`` (also accepts ``self_deaf``).
+        RU: Тело: ``{"selfDeaf": true|false}`` (также ``self_deaf``).
+        """
+        data = request.get_json(silent=True) or {}
+        if "selfDeaf" in data:
+            raw = data.get("selfDeaf")
+        elif "self_deaf" in data:
+            raw = data.get("self_deaf")
+        else:
+            return _error("selfDeaf is required", 400)
+        if not isinstance(raw, bool):
+            return _error("selfDeaf must be a boolean", 400)
+        try:
+            status = bot.set_self_deaf(raw)
+        except Exception as exc:  # noqa: BLE001
+            return _error(str(exc), 400)
+        return jsonify({"ok": True, "discord": status, **queue.snapshot()})
+
     @flask_app.post("/api/discord/skip")
     def api_discord_skip():
         """Alias for queue skip under the Discord API prefix.

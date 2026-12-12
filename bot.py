@@ -82,6 +82,13 @@ class DiscordBotService:
         self._empty_leave_task: asyncio.Task | None = None
         self._playback_done: asyncio.Event | None = None
         self._error: str | None = None
+        # Preferred Discord self-deaf (SOU-28): still plays; does not receive other voice.
+        # Default on so soundboard bots skip inbound voice unless the UI turns it off.
+        # Never paired with self-mute in this task.
+        # RU: Предпочтительный Discord self-deaf (SOU-28): играет, чужой voice не принимает.
+        # По умолчанию вкл — саундборд не слушает входящий voice, пока UI не выключит.
+        # Self-mute в этой задаче не используется.
+        self._self_deaf: bool = True
 
         self.queue.add_listener(self._on_queue_change)
 
@@ -376,6 +383,9 @@ class DiscordBotService:
             "connected": connected,
             "playing": playing,
             "paused": paused,
+            # Preferred / last-applied self-deaf (not mute). Applied on join/toggle.
+            # RU: Предпочтительный / последний self-deaf (не mute). Ставится на join/toggle.
+            "selfDeaf": bool(self._self_deaf),
             "guildId": str(self._guild_id) if self._guild_id else None,
             "channelId": str(self._channel_id) if self._channel_id else None,
             "guildName": guild_name,
@@ -434,6 +444,20 @@ class DiscordBotService:
         if not self.enabled or not self._loop:
             return self.status()
         return self._run(self._leave())
+
+    def set_self_deaf(self, self_deaf: bool) -> dict[str, Any]:
+        """Set Discord self-deaf only (never self-mute); apply now if connected.
+        RU: Ставит только Discord self-deaf (без self-mute); сразу применяет, если в канале.
+
+        Remembers the preference for the next join even when currently disconnected.
+        RU: Запоминает предпочтение для следующего join, даже если сейчас не в канале.
+        """
+        if not self.enabled or not self._loop:
+            # Bot disabled / no loop: still remember so a later start+join can apply it.
+            # RU: Бот выкл / нет loop: всё равно запоминаем для позднего start+join.
+            self._self_deaf = bool(self_deaf)
+            return self.status()
+        return self._run(self._set_self_deaf(bool(self_deaf)))
 
     def skip(self) -> dict[str, Any]:
         """Skip the current track (or advance if nothing is playing).
@@ -604,14 +628,25 @@ class DiscordBotService:
             if self._voice.channel and self._voice.channel.id == channel_id:
                 self._guild_id = guild_id
                 self._channel_id = channel_id
+                # Re-apply preferred deaf on already-there re-join (never mute).
+                # RU: Повторно ставим предпочтительный deaf при re-join already-there (без mute).
+                await self._apply_self_deaf()
                 await self._pump_queue()
                 # Re-check emptiness after re-join / already-there path.
                 # RU: Повторная проверка пустоты после re-join / уже-там пути.
                 self._schedule_empty_leave_check()
                 return self.status()
             await self._voice.move_to(channel)
+            # move_to does not take self_deaf — re-apply after the move.
+            # RU: move_to не принимает self_deaf — ставим снова после перехода.
+            await self._apply_self_deaf()
         else:
-            self._voice = await channel.connect()
+            # Connect already deafened when preferred; self_mute stays False (SOU-28).
+            # RU: Подключаемся уже deafened при предпочтении; self_mute всегда False (SOU-28).
+            self._voice = await channel.connect(
+                self_deaf=self._self_deaf,
+                self_mute=False,
+            )
 
         self._guild_id = guild_id
         self._channel_id = channel_id
@@ -619,6 +654,34 @@ class DiscordBotService:
         # Join into an already-empty (humans=0) channel should Leave after grace.
         # RU: Join в уже пустой (humans=0) канал должен Leave после grace.
         self._schedule_empty_leave_check()
+        return self.status()
+
+    async def _apply_self_deaf(self) -> None:
+        """Push preferred self-deaf via guild.change_voice_state; never self-mute.
+        RU: Шлёт предпочтительный self-deaf через guild.change_voice_state; без self-mute.
+
+        No-op when not connected. Keeps playback working while ignoring inbound voice.
+        RU: No-op без подключения. Воспроизведение продолжается, входящий voice игнорируется.
+        """
+        if not self._voice or not self._voice.is_connected():
+            return
+        channel = self._voice.channel
+        if channel is None or getattr(channel, "guild", None) is None:
+            return
+        # Explicit self_mute=False so toggling deaf cannot leave the bot muted.
+        # RU: Явный self_mute=False, чтобы переключение deaf не оставляло бота в mute.
+        await channel.guild.change_voice_state(
+            channel=channel,
+            self_mute=False,
+            self_deaf=self._self_deaf,
+        )
+
+    async def _set_self_deaf(self, self_deaf: bool) -> dict[str, Any]:
+        """Remember preference and apply it on the current voice connection if any.
+        RU: Запоминает предпочтение и применяет на текущем voice-подключении, если есть.
+        """
+        self._self_deaf = self_deaf
+        await self._apply_self_deaf()
         return self.status()
 
     async def _leave(self) -> dict[str, Any]:
