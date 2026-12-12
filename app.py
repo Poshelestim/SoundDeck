@@ -158,21 +158,25 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.get("/api/tracks")
     def api_list_tracks():
-        """List library tracks as JSON; optional tag filter + sort query params.
+        """List library tracks as JSON; optional tag filter + sort + pagination.
 
         Query:
           - tags / tag: comma-separated or repeated; OR-match (any selected tag)
           - sort: index | name | date | tag (default index)
+          - limit / offset: optional page slice (omit limit → return all, as before)
 
         Response also includes `availableTags` (unique tags in the full library)
         so the UI can render filter chips even while a filter is active.
+        Always includes `total`, `offset`, `limit` (null when unpaged), `hasMore`.
 
-        RU: Список треков библиотеки в JSON; опциональный фильтр тегов + сортировка.
+        RU: Список треков библиотеки в JSON; опциональный фильтр тегов + сортировка + пагинация.
         Query:
           - tags / tag: через запятую или повтором; ИЛИ (любой выбранный тег)
           - sort: index | name | date | tag (по умолчанию index)
+          - limit / offset: опциональный срез страницы (без limit → все, как раньше)
         В ответе также `availableTags` (уникальные теги всей библиотеки),
         чтобы UI рисовал чипы фильтра даже при активном фильтре.
+        Всегда есть `total`, `offset`, `limit` (null без пагинации), `hasMore`.
         """
         raw_tags: list[str] = []
         # Support ?tags=a,b and repeated ?tag=a&tag=b
@@ -193,6 +197,27 @@ def _register_routes(flask_app: Flask) -> None:
 
         sort = (request.args.get("sort") or SoundManager.SORT_INDEX).strip().lower()
         tracks = sounds.list_tracks(tags=filter_tags or None, sort=sort)
+        total = len(tracks)
+
+        # Optional limit/offset for infinite-scroll demos; omit limit → full list.
+        # RU: Опциональные limit/offset для infinite-scroll демо; без limit → весь список.
+        limit_raw = request.args.get("limit")
+        offset_raw = request.args.get("offset", "0")
+        limit: int | None = None
+        offset = 0
+        if limit_raw is not None and str(limit_raw).strip() != "":
+            try:
+                limit = int(limit_raw)
+                offset = int(offset_raw if offset_raw is not None else 0)
+            except (TypeError, ValueError):
+                return _error("limit and offset must be integers")
+            if limit < 1 or limit > 500:
+                return _error("limit must be between 1 and 500")
+            if offset < 0:
+                return _error("offset must be >= 0")
+            tracks = tracks[offset : offset + limit]
+
+        has_more = bool(limit is not None and (offset + len(tracks)) < total)
         return jsonify(
             {
                 "ok": True,
@@ -200,6 +225,10 @@ def _register_routes(flask_app: Flask) -> None:
                 "availableTags": sounds.list_all_tags(),
                 "sort": sort,
                 "filterTags": filter_tags,
+                "total": total,
+                "offset": offset,
+                "limit": limit,
+                "hasMore": has_more,
             }
         )
 

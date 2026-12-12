@@ -53,6 +53,12 @@ def test_index_ok(flask_client):
     assert "function renderTagFilterChips" in html
     assert 'params.append("tag"' in html
     assert 'params.set("sort"' in html
+    # Demo list modes: all / virtual / infinite (+ API limit/offset for infinite).
+    # RU: Демо режимов списка: all / virtual / infinite (+ API limit/offset для infinite).
+    assert 'id="track-list-mode"' in html
+    assert "renderTracksVirtual" in html
+    assert 'params.set("limit"' in html
+    assert 'params.set("offset"' in html
 
 
 def test_tracks_crud_and_media(flask_client):
@@ -218,6 +224,47 @@ def test_list_tracks_filter_and_sort(flask_client):
     bad = flask_client.get("/api/tracks?sort=nope")
     assert bad.status_code == 400
     assert "sort" in bad.get_json()["error"].lower()
+
+    # Unpaged response still reports total / hasMore=false / limit=null.
+    # RU: Без пагинации всё равно total / hasMore=false / limit=null.
+    assert body["total"] == 3
+    assert body["offset"] == 0
+    assert body["limit"] is None
+    assert body["hasMore"] is False
+
+
+def test_list_tracks_limit_offset(flask_client):
+    """GET /api/tracks?limit=&offset= slices after filter/sort; hasMore advances.
+    RU: GET /api/tracks?limit=&offset= режет после filter/sort; hasMore двигается.
+    """
+    _upload(flask_client, filename="a.wav", nickname="A")
+    _upload(flask_client, filename="b.wav", nickname="B")
+    _upload(flask_client, filename="c.wav", nickname="C")
+    _upload(flask_client, filename="d.wav", nickname="D")
+
+    page1 = flask_client.get("/api/tracks?sort=name&limit=2&offset=0").get_json()
+    assert page1["ok"] is True
+    assert page1["total"] == 4
+    assert page1["limit"] == 2
+    assert page1["offset"] == 0
+    assert page1["hasMore"] is True
+    assert [t["nickname"] for t in page1["tracks"]] == ["A", "B"]
+
+    page2 = flask_client.get("/api/tracks?sort=name&limit=2&offset=2").get_json()
+    assert page2["hasMore"] is False
+    assert [t["nickname"] for t in page2["tracks"]] == ["C", "D"]
+
+    over = flask_client.get("/api/tracks?limit=2&offset=99").get_json()
+    assert over["tracks"] == []
+    assert over["total"] == 4
+    assert over["hasMore"] is False
+
+    bad_limit = flask_client.get("/api/tracks?limit=0")
+    assert bad_limit.status_code == 400
+    bad_off = flask_client.get("/api/tracks?limit=2&offset=-1")
+    assert bad_off.status_code == 400
+    bad_type = flask_client.get("/api/tracks?limit=nope")
+    assert bad_type.status_code == 400
 
 
 def test_queue_endpoints(flask_client):

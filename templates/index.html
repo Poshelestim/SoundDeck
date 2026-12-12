@@ -185,6 +185,29 @@
     }
 
     .list { list-style: none; margin: 0; padding: 0; }
+    /* Scrollport for virtual / infinite list modes (all = unconstrained).
+       RU: Скролл-контейнер для virtual / infinite (all = без ограничения). */
+    .track-list-scroll {
+      max-height: min(70vh, 900px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      border-top: 1px solid transparent;
+    }
+    .track-list-scroll.mode-all {
+      max-height: none;
+      overflow: visible;
+    }
+    .list-mode-hint {
+      margin: 6px 0 0;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .list-sentinel {
+      padding: 10px 0 4px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.8rem;
+    }
     .item {
       display: grid;
       grid-template-columns: 1fr auto;
@@ -418,6 +441,17 @@
             </select>
             <button id="btn-clear-tag-filter" class="ghost filter-clear" type="button" hidden>Сбросить фильтр</button>
           </div>
+          <!-- Demo: compare full list vs virtualization vs infinite scroll.
+               RU: Демо: сравнить полный список / виртуализацию / подгрузку при скролле. -->
+          <div class="sort-row">
+            <label for="track-list-mode">Режим списка</label>
+            <select id="track-list-mode" aria-label="Library list mode">
+              <option value="all">Все сразу</option>
+              <option value="virtual">Виртуализация</option>
+              <option value="infinite">Подгрузка при скролле</option>
+            </select>
+          </div>
+          <p id="track-list-mode-hint" class="list-mode-hint"></p>
           <div class="field" style="margin-bottom:0;">
             <label>Фильтр по тегам</label>
             <div id="tag-filter-chips" class="filter-chips" aria-label="Filter by tags">
@@ -425,7 +459,10 @@
             </div>
           </div>
         </div>
-        <ul id="track-list" class="list"></ul>
+        <div id="track-list-scroll" class="track-list-scroll mode-all">
+          <ul id="track-list" class="list"></ul>
+          <div id="track-list-sentinel" class="list-sentinel" hidden>Загрузка…</div>
+        </div>
       </section>
 
       <div class="stack">
@@ -511,6 +548,10 @@
   <script>
     const toastEl = document.getElementById("toast");
     const trackList = document.getElementById("track-list");
+    const trackListScroll = document.getElementById("track-list-scroll");
+    const trackListSentinel = document.getElementById("track-list-sentinel");
+    const trackListModeSelect = document.getElementById("track-list-mode");
+    const trackListModeHint = document.getElementById("track-list-mode-hint");
     const queueList = document.getElementById("queue-list");
     const nowPlaying = document.getElementById("now-playing");
     const botPill = document.getElementById("bot-pill");
@@ -532,6 +573,20 @@
     /** Selected filter tags (OR-match). RU: Выбранные теги фильтра (ИЛИ). */
     let selectedFilterTags = [];
     let textModalResolver = null;
+
+    // Library list demo modes: all | virtual | infinite (persisted in localStorage).
+    // RU: Демо-режимы списка: all | virtual | infinite (в localStorage).
+    const LIST_MODE_KEY = "sounddeck.libraryListMode";
+    const INFINITE_PAGE_SIZE = 40;
+    // Approximate row height for virtual windowing (tags make rows vary).
+    // RU: Примерная высота строки для virtual-окна (теги делают строки разными).
+    const VIRTUAL_ROW_ESTIMATE = 120;
+    const VIRTUAL_OVERSCAN = 4;
+    let libraryListMode = "all";
+    let tracksTotal = 0;
+    let tracksHasMore = false;
+    let tracksLoadingMore = false;
+    let infiniteObserver = null;
 
     // Rotating backgrounds: timer + optional advance on track change.
     // RU: Вращающиеся фоны: таймер + опционально смена при смене трека.
@@ -668,133 +723,229 @@
       }
     }
 
-    function renderTracks(tracks) {
-      tracksCache = tracks;
+    /**
+     * Build one library row with actions/volume handlers.
+     * RU: Собирает одну строку библиотеки с обработчиками actions/volume.
+     */
+    function createTrackElement(t) {
+      const tags = Array.isArray(t.tags) ? t.tags : [];
+      const tagsHtml = tags.length
+        ? `<div class="tags">${tags.map(tag => `<span class="tag-chip">${escapeHtml(tag)}</span>`).join("")}</div>`
+        : `<div class="tags-empty">Без тегов</div>`;
+      // Volume stored as 0.0–2.0; slider uses percent 0–200.
+      // RU: Громкость хранится как 0.0–2.0; слайдер в процентах 0–200.
+      const volumePct = Math.round(clampVolume(t.volume) * 100);
+      const li = document.createElement("li");
+      li.className = "item";
+      li.innerHTML = `
+        <div>
+          <div class="name">${escapeHtml(t.nickname || t.title)}</div>
+          <div class="meta">#${t.index} · ${escapeHtml(t.originalName)} · id ${escapeHtml(t.id.slice(0, 8))}…</div>
+          ${tagsHtml}
+          <div class="volume-row">
+            <label for="vol-${escapeHtml(t.id)}">Громкость</label>
+            <input id="vol-${escapeHtml(t.id)}" type="range" min="0" max="200" step="1" value="${volumePct}" data-act="volume">
+            <span class="volume-pct" data-act="volume-label">${volumePct}%</span>
+          </div>
+        </div>
+        <div class="actions">
+          <button type="button" data-act="preview">▶</button>
+          <button type="button" data-act="queue" class="primary">В очередь</button>
+          <button type="button" data-act="rename">Rename</button>
+          <button type="button" data-act="tags">Tags</button>
+          <button type="button" data-act="delete" class="danger">Delete</button>
+        </div>`;
+      const volInput = li.querySelector('[data-act="volume"]');
+      const volLabel = li.querySelector('[data-act="volume-label"]');
+      // Live label only — persist on change (not every input tick).
+      // RU: Подпись сразу; сохранение на change (не на каждый input).
+      volInput.oninput = () => {
+        volLabel.textContent = `${volInput.value}%`;
+      };
+      // Persist linear volume 0–2; applies on next Discord/preview play, not mid-play.
+      // RU: Пишем линейный volume 0–2; действует на следующем Discord/preview play, не mid-play.
+      volInput.onchange = async () => {
+        const next = Number(volInput.value) / 100;
+        try {
+          await api(`/api/tracks/${t.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ volume: next }),
+          });
+          t.volume = next;
+          toast(`Громкость: ${Math.round(next * 100)}%`);
+        } catch (e) {
+          volInput.value = String(volumePct);
+          volLabel.textContent = `${volumePct}%`;
+          toast(e.message, true);
+        }
+      };
+      li.querySelector('[data-act="preview"]').onclick = () => {
+        preview.src = t.url;
+        // HTMLMediaElement.volume is 0–1; Discord can still boost above 100%.
+        // RU: HTMLMediaElement.volume — 0–1; Discord может усиливать выше 100%.
+        preview.volume = Math.min(1, clampVolume(t.volume));
+        previewTitle.textContent = t.nickname || t.title;
+        preview.play().catch(() => {});
+      };
+      li.querySelector('[data-act="queue"]').onclick = async () => {
+        try {
+          await api("/api/queue", { method: "POST", body: JSON.stringify({ trackId: t.id }) });
+          await refreshQueue();
+          toast("Добавлено в очередь");
+        } catch (e) { toast(e.message, true); }
+      };
+      li.querySelector('[data-act="rename"]').onclick = async () => {
+        const next = await askText({
+          title: "Rename",
+          label: "Никнейм",
+          value: t.nickname || t.title || "",
+        });
+        if (next == null) return;
+        try {
+          await api(`/api/tracks/${t.id}`, { method: "PATCH", body: JSON.stringify({ nickname: next }) });
+          await refreshTracks();
+          await refreshQueue();
+          toast("Никнейм обновлён");
+        } catch (e) { toast(e.message, true); }
+      };
+      li.querySelector('[data-act="tags"]').onclick = async () => {
+        const current = (Array.isArray(t.tags) ? t.tags : []).join(", ");
+        const next = await askText({
+          title: "Tags",
+          label: "Теги через запятую",
+          value: current,
+        });
+        if (next == null) return;
+        const nextTags = next.split(",").map(s => s.trim()).filter(Boolean);
+        try {
+          await api(`/api/tracks/${t.id}`, { method: "PATCH", body: JSON.stringify({ tags: nextTags }) });
+          await refreshTracks();
+          await refreshQueue();
+          toast("Теги обновлены");
+        } catch (e) { toast(e.message, true); }
+      };
+      li.querySelector('[data-act="delete"]').onclick = async () => {
+        if (!confirm(`Удалить «${t.nickname || t.title}»?`)) return;
+        try {
+          // Release browser preview lock before unlink (Windows file busy).
+          // RU: Снимаем блокировку превью в браузере до unlink (файл занят на Windows).
+          const previewSrc = preview.getAttribute("src") || "";
+          if (previewSrc === t.url || (t.filename && preview.src.includes(t.filename))) {
+            preview.pause();
+            preview.removeAttribute("src");
+            preview.load();
+            previewTitle.textContent = "Ничего не выбрано";
+          }
+          await api(`/api/tracks/${t.id}`, { method: "DELETE" });
+          await refreshTracks();
+          await refreshQueue();
+          toast("Удалено");
+        } catch (e) { toast(e.message, true); }
+      };
+      return li;
+    }
+
+    function renderEmptyTracksMessage() {
+      const filtered = selectedFilterTags.length > 0;
+      trackList.style.paddingTop = "0px";
+      trackList.style.paddingBottom = "0px";
+      trackList.innerHTML = filtered
+        ? '<li class="item"><div><div class="name">Нет треков с выбранными тегами</div><div class="meta">Сбросьте фильтр или выберите другие теги</div></div></li>'
+        : '<li class="item"><div><div class="name">Библиотека пуста</div><div class="meta">Загрузите первый трек</div></div></li>';
+    }
+
+    /**
+     * Paint every track in tracksCache into the DOM (all + infinite loaded pages).
+     * RU: Рисует каждый трек из tracksCache в DOM (all + загруженные страницы infinite).
+     */
+    function renderTracksFull() {
+      trackList.style.paddingTop = "0px";
+      trackList.style.paddingBottom = "0px";
       trackList.innerHTML = "";
-      if (!tracks.length) {
-        const filtered = selectedFilterTags.length > 0;
-        trackList.innerHTML = filtered
-          ? '<li class="item"><div><div class="name">Нет треков с выбранными тегами</div><div class="meta">Сбросьте фильтр или выберите другие теги</div></div></li>'
-          : '<li class="item"><div><div class="name">Библиотека пуста</div><div class="meta">Загрузите первый трек</div></div></li>';
+      if (!tracksCache.length) {
+        renderEmptyTracksMessage();
         return;
       }
-      for (const t of tracks) {
-        const tags = Array.isArray(t.tags) ? t.tags : [];
-        const tagsHtml = tags.length
-          ? `<div class="tags">${tags.map(tag => `<span class="tag-chip">${escapeHtml(tag)}</span>`).join("")}</div>`
-          : `<div class="tags-empty">Без тегов</div>`;
-        // Volume stored as 0.0–2.0; slider uses percent 0–200.
-        // RU: Громкость хранится как 0.0–2.0; слайдер в процентах 0–200.
-        const volumePct = Math.round(clampVolume(t.volume) * 100);
-        const li = document.createElement("li");
-        li.className = "item";
-        li.innerHTML = `
-          <div>
-            <div class="name">${escapeHtml(t.nickname || t.title)}</div>
-            <div class="meta">#${t.index} · ${escapeHtml(t.originalName)} · id ${escapeHtml(t.id.slice(0, 8))}…</div>
-            ${tagsHtml}
-            <div class="volume-row">
-              <label for="vol-${escapeHtml(t.id)}">Громкость</label>
-              <input id="vol-${escapeHtml(t.id)}" type="range" min="0" max="200" step="1" value="${volumePct}" data-act="volume">
-              <span class="volume-pct" data-act="volume-label">${volumePct}%</span>
-            </div>
-          </div>
-          <div class="actions">
-            <button type="button" data-act="preview">▶</button>
-            <button type="button" data-act="queue" class="primary">В очередь</button>
-            <button type="button" data-act="rename">Rename</button>
-            <button type="button" data-act="tags">Tags</button>
-            <button type="button" data-act="delete" class="danger">Delete</button>
-          </div>`;
-        const volInput = li.querySelector('[data-act="volume"]');
-        const volLabel = li.querySelector('[data-act="volume-label"]');
-        // Live label only — persist on change (not every input tick).
-        // RU: Подпись сразу; сохранение на change (не на каждый input).
-        volInput.oninput = () => {
-          volLabel.textContent = `${volInput.value}%`;
-        };
-        // Persist linear volume 0–2; applies on next Discord/preview play, not mid-play.
-        // RU: Пишем линейный volume 0–2; действует на следующем Discord/preview play, не mid-play.
-        volInput.onchange = async () => {
-          const next = Number(volInput.value) / 100;
-          try {
-            await api(`/api/tracks/${t.id}`, {
-              method: "PATCH",
-              body: JSON.stringify({ volume: next }),
-            });
-            t.volume = next;
-            toast(`Громкость: ${Math.round(next * 100)}%`);
-          } catch (e) {
-            volInput.value = String(volumePct);
-            volLabel.textContent = `${volumePct}%`;
-            toast(e.message, true);
-          }
-        };
-        li.querySelector('[data-act="preview"]').onclick = () => {
-          preview.src = t.url;
-          // HTMLMediaElement.volume is 0–1; Discord can still boost above 100%.
-          // RU: HTMLMediaElement.volume — 0–1; Discord может усиливать выше 100%.
-          preview.volume = Math.min(1, clampVolume(t.volume));
-          previewTitle.textContent = t.nickname || t.title;
-          preview.play().catch(() => {});
-        };
-        li.querySelector('[data-act="queue"]').onclick = async () => {
-          try {
-            await api("/api/queue", { method: "POST", body: JSON.stringify({ trackId: t.id }) });
-            await refreshQueue();
-            toast("Добавлено в очередь");
-          } catch (e) { toast(e.message, true); }
-        };
-        li.querySelector('[data-act="rename"]').onclick = async () => {
-          const next = await askText({
-            title: "Rename",
-            label: "Никнейм",
-            value: t.nickname || t.title || "",
-          });
-          if (next == null) return;
-          try {
-            await api(`/api/tracks/${t.id}`, { method: "PATCH", body: JSON.stringify({ nickname: next }) });
-            await refreshTracks();
-            await refreshQueue();
-            toast("Никнейм обновлён");
-          } catch (e) { toast(e.message, true); }
-        };
-        li.querySelector('[data-act="tags"]').onclick = async () => {
-          const current = (Array.isArray(t.tags) ? t.tags : []).join(", ");
-          const next = await askText({
-            title: "Tags",
-            label: "Теги через запятую",
-            value: current,
-          });
-          if (next == null) return;
-          const nextTags = next.split(",").map(s => s.trim()).filter(Boolean);
-          try {
-            await api(`/api/tracks/${t.id}`, { method: "PATCH", body: JSON.stringify({ tags: nextTags }) });
-            await refreshTracks();
-            await refreshQueue();
-            toast("Теги обновлены");
-          } catch (e) { toast(e.message, true); }
-        };
-        li.querySelector('[data-act="delete"]').onclick = async () => {
-          if (!confirm(`Удалить «${t.nickname || t.title}»?`)) return;
-          try {
-            // Release browser preview lock before unlink (Windows file busy).
-            // RU: Снимаем блокировку превью в браузере до unlink (файл занят на Windows).
-            const previewSrc = preview.getAttribute("src") || "";
-            if (previewSrc === t.url || (t.filename && preview.src.includes(t.filename))) {
-              preview.pause();
-              preview.removeAttribute("src");
-              preview.load();
-              previewTitle.textContent = "Ничего не выбрано";
-            }
-            await api(`/api/tracks/${t.id}`, { method: "DELETE" });
-            await refreshTracks();
-            await refreshQueue();
-            toast("Удалено");
-          } catch (e) { toast(e.message, true); }
-        };
-        trackList.appendChild(li);
+      const frag = document.createDocumentFragment();
+      for (const t of tracksCache) frag.appendChild(createTrackElement(t));
+      trackList.appendChild(frag);
+    }
+
+    /**
+     * Virtual window: only mount rows near the scrollport; spacers fake full height.
+     * RU: Virtual-окно: в DOM только строки у скролла; спейсеры имитируют полную высоту.
+     */
+    function renderTracksVirtual() {
+      if (!tracksCache.length) {
+        renderEmptyTracksMessage();
+        return;
       }
+      const scrollTop = trackListScroll ? trackListScroll.scrollTop : 0;
+      const viewH = trackListScroll ? trackListScroll.clientHeight : 600;
+      const start = Math.max(0, Math.floor(scrollTop / VIRTUAL_ROW_ESTIMATE) - VIRTUAL_OVERSCAN);
+      const end = Math.min(
+        tracksCache.length,
+        Math.ceil((scrollTop + viewH) / VIRTUAL_ROW_ESTIMATE) + VIRTUAL_OVERSCAN
+      );
+      const topPad = start * VIRTUAL_ROW_ESTIMATE;
+      const bottomPad = Math.max(0, (tracksCache.length - end) * VIRTUAL_ROW_ESTIMATE);
+      trackList.style.paddingTop = `${topPad}px`;
+      trackList.style.paddingBottom = `${bottomPad}px`;
+      trackList.innerHTML = "";
+      const frag = document.createDocumentFragment();
+      for (let i = start; i < end; i++) frag.appendChild(createTrackElement(tracksCache[i]));
+      trackList.appendChild(frag);
+    }
+
+    function renderTracks() {
+      if (libraryListMode === "virtual") renderTracksVirtual();
+      else renderTracksFull();
+      updateInfiniteSentinel();
+    }
+
+    function updateListModeHint() {
+      if (!trackListModeHint) return;
+      if (libraryListMode === "virtual") {
+        trackListModeHint.textContent =
+          "Виртуализация: JSON всех треков сразу, в DOM только видимые строки. Сравните скролл на большой библиотеке.";
+      } else if (libraryListMode === "infinite") {
+        trackListModeHint.textContent =
+          `Подгрузка: API limit=${INFINITE_PAGE_SIZE}+offset, долистывание подгружает следующую страницу.`;
+      } else {
+        trackListModeHint.textContent =
+          "Все сразу: текущее поведение — один ответ API и полный DOM (для сравнения).";
+      }
+    }
+
+    function applyListModeChrome() {
+      if (trackListScroll) {
+        trackListScroll.classList.toggle("mode-all", libraryListMode === "all");
+      }
+      updateListModeHint();
+      updateInfiniteSentinel();
+    }
+
+    function updateInfiniteSentinel() {
+      if (!trackListSentinel) return;
+      const show = libraryListMode === "infinite" && tracksHasMore;
+      trackListSentinel.hidden = !show;
+      trackListSentinel.textContent = tracksLoadingMore
+        ? "Загрузка…"
+        : `Показано ${tracksCache.length} из ${tracksTotal} — прокрутите ниже`;
+    }
+
+    function setupInfiniteObserver() {
+      if (infiniteObserver) {
+        infiniteObserver.disconnect();
+        infiniteObserver = null;
+      }
+      if (!trackListSentinel || typeof IntersectionObserver === "undefined") return;
+      infiniteObserver = new IntersectionObserver((entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        if (libraryListMode !== "infinite" || !tracksHasMore || tracksLoadingMore) return;
+        refreshTracks({ append: true }).catch((e) => toast(e.message, true));
+      }, { root: trackListScroll, rootMargin: "120px" });
+      infiniteObserver.observe(trackListSentinel);
     }
 
     /**
@@ -1025,22 +1176,89 @@
     }
 
     /**
-     * Load library with current sort + tag filter query params.
-     * RU: Грузит библиотеку с текущими query-параметрами sort + фильтр тегов.
+     * Load library with current sort + tag filter (+ optional limit/offset).
+     * RU: Грузит библиотеку с текущими sort + фильтр тегов (+ опционально limit/offset).
+     * append=true only for infinite mode (next page).
+     * RU: append=true только для infinite (следующая страница).
      */
-    async function refreshTracks() {
+    async function refreshTracks({ append = false } = {}) {
+      if (append && (libraryListMode !== "infinite" || tracksLoadingMore || !tracksHasMore)) {
+        return;
+      }
       const params = new URLSearchParams();
       const sort = (trackSortSelect && trackSortSelect.value) || "index";
       params.set("sort", sort);
       for (const tag of selectedFilterTags) params.append("tag", tag);
-      const qs = params.toString();
-      const data = await api(`/api/tracks${qs ? `?${qs}` : ""}`);
-      if (trackSortSelect && data.sort) trackSortSelect.value = data.sort;
-      if (Array.isArray(data.filterTags)) {
-        selectedFilterTags = data.filterTags.slice();
+      if (libraryListMode === "infinite") {
+        const offset = append ? tracksCache.length : 0;
+        params.set("limit", String(INFINITE_PAGE_SIZE));
+        params.set("offset", String(offset));
       }
-      renderTagFilterChips(data.availableTags || []);
-      renderTracks(data.tracks || []);
+      if (append) tracksLoadingMore = true;
+      updateInfiniteSentinel();
+      try {
+        const qs = params.toString();
+        const data = await api(`/api/tracks${qs ? `?${qs}` : ""}`);
+        if (trackSortSelect && data.sort) trackSortSelect.value = data.sort;
+        if (Array.isArray(data.filterTags) && !append) {
+          selectedFilterTags = data.filterTags.slice();
+        }
+        if (!append) renderTagFilterChips(data.availableTags || []);
+        const page = Array.isArray(data.tracks) ? data.tracks : [];
+        tracksTotal = typeof data.total === "number" ? data.total : page.length;
+        tracksHasMore = !!data.hasMore;
+        if (libraryListMode === "infinite" && append) {
+          tracksCache = tracksCache.concat(page);
+        } else {
+          tracksCache = page;
+          if (trackListScroll && !append) trackListScroll.scrollTop = 0;
+        }
+        renderTracks();
+      } finally {
+        tracksLoadingMore = false;
+        updateInfiniteSentinel();
+      }
+    }
+
+    function readStoredListMode() {
+      try {
+        const raw = localStorage.getItem(LIST_MODE_KEY);
+        if (raw === "all" || raw === "virtual" || raw === "infinite") return raw;
+      } catch (_) { /* ignore */ }
+      return "all";
+    }
+
+    function setLibraryListMode(next, { reload = true } = {}) {
+      libraryListMode = next === "virtual" || next === "infinite" ? next : "all";
+      try { localStorage.setItem(LIST_MODE_KEY, libraryListMode); } catch (_) { /* ignore */ }
+      if (trackListModeSelect) trackListModeSelect.value = libraryListMode;
+      applyListModeChrome();
+      if (reload) refreshTracks().catch((e) => toast(e.message, true));
+    }
+
+    if (trackListModeSelect) {
+      libraryListMode = readStoredListMode();
+      trackListModeSelect.value = libraryListMode;
+      trackListModeSelect.addEventListener("change", () => {
+        setLibraryListMode(trackListModeSelect.value, { reload: true });
+      });
+    }
+    applyListModeChrome();
+    setupInfiniteObserver();
+
+    // Virtual mode: re-window on scroll (passive).
+    // RU: Virtual: пересчитать окно при скролле (passive).
+    if (trackListScroll) {
+      let virtualScrollTick = false;
+      trackListScroll.addEventListener("scroll", () => {
+        if (libraryListMode !== "virtual") return;
+        if (virtualScrollTick) return;
+        virtualScrollTick = true;
+        requestAnimationFrame(() => {
+          virtualScrollTick = false;
+          renderTracksVirtual();
+        });
+      }, { passive: true });
     }
 
     trackSortSelect.addEventListener("change", () => {
