@@ -1,8 +1,8 @@
 # SoundDeck Handoff
 
-Date: 2026-12-12 (Europe/Moscow)  
-Merged: [PR #8](https://github.com/Poshelestim/SoundDeck/pull/8) (v1 core), [PR #9](https://github.com/Poshelestim/SoundDeck/pull/9) (silent voice / pump), [PR #10](https://github.com/Poshelestim/SoundDeck/pull/10) (handoff), [PR #11](https://github.com/Poshelestim/SoundDeck/pull/11) (RAM / task storm), [PR #12](https://github.com/Poshelestim/SoundDeck/pull/12) (auto-leave empty VC), [PR #13](https://github.com/Poshelestim/SoundDeck/pull/13) (volume / LUFS), [PR #14](https://github.com/Poshelestim/SoundDeck/pull/14) (random enqueue), [PR #15](https://github.com/Poshelestim/SoundDeck/pull/15) (sort / tag filter), [PR #16](https://github.com/Poshelestim/SoundDeck/pull/16) (now-playing duration); later Docker/GHCR/autofill/SQLite mkdir on `main`  
-`main` tip (refresh after SOU-47): see latest `origin/main`  
+Date: 2026-12-13 (Europe/Moscow)  
+Merged: [PR #8](https://github.com/Poshelestim/SoundDeck/pull/8) (v1 core), [PR #9](https://github.com/Poshelestim/SoundDeck/pull/9) (silent voice / pump), [PR #10](https://github.com/Poshelestim/SoundDeck/pull/10) (handoff), [PR #11](https://github.com/Poshelestim/SoundDeck/pull/11) (RAM / task storm), [PR #12](https://github.com/Poshelestim/SoundDeck/pull/12) (auto-leave empty VC), [PR #13](https://github.com/Poshelestim/SoundDeck/pull/13) (volume / LUFS), [PR #14](https://github.com/Poshelestim/SoundDeck/pull/14) (random enqueue), [PR #15](https://github.com/Poshelestim/SoundDeck/pull/15) (sort / tag filter), [PR #16](https://github.com/Poshelestim/SoundDeck/pull/16) (now-playing duration); later Docker/GHCR/data-dir/watchdog on `main`; recent: [PR #43](https://github.com/Poshelestim/SoundDeck/pull/43) (uv + alpine), [PR #46](https://github.com/Poshelestim/SoundDeck/pull/46) (API docs), [PR #47](https://github.com/Poshelestim/SoundDeck/pull/47) (CONSTANTS), [PR #48](https://github.com/Poshelestim/SoundDeck/pull/48) (.ogg/.opus), [PR #49](https://github.com/Poshelestim/SoundDeck/pull/49) (Tracks UI pagination)  
+`main` tip (current as of): `24475a3` (`24475a34ac6a2068c8d3a5ac4139f92301354d38`) — 2026-12-13 (Europe/Moscow); subject: Add library Tracks UI pagination (SOU-54)  
 Plan: Cursor Project store `plans/soundboard.plan.md` (not in this repo)  
 Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in this repo)
 
@@ -10,9 +10,9 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 
 ## 1. Цель
 
-Локальный SoundDeck v1: Flask UI + SQLite/`data/uploads`, очередь в памяти, Discord voice bot (discord.py + FFmpeg), без auth/slash-команд. Канал из UI, nickname rename, теги, per-track volume / LUFS, random enqueue, library filter/sort, now-playing duration. Backlog GitHub issues #1–#7 + tracker SOU-18/19/20 как дети SOU-1.
+Локальный SoundDeck v1: Flask UI + SQLite/`data/uploads`, очередь в памяти, Discord voice bot (discord.py + FFmpeg), без auth/slash-команд. Канал из UI, nickname rename, теги, per-track volume / LUFS, random enqueue, library filter/sort + UI pagination, multi-select batch, now-playing duration. Backlog GitHub issues #1–#7 + tracker SOU-18/19/20 как дети SOU-1.
 
-Стек без изменений: Flask + SQLite + `data/` (uploads/backgrounds/db), discord.py/FFmpeg, localhost, без auth в v1.
+Стек: **uv** (`pyproject.toml` + `uv.lock`) + Flask + SQLite + `data/` (uploads/backgrounds/db), discord.py/FFmpeg, Docker **python 3.14 alpine** (~200–260 MB), localhost, без auth в v1.
 
 ---
 
@@ -28,19 +28,24 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 | Per-track volume + upload LUFS / global target + «Пересчитать все» | **Done** — merged [PR #13](https://github.com/Poshelestim/SoundDeck/pull/13) |
 | Random enqueue («Случайный») | **Done** — merged [PR #14](https://github.com/Poshelestim/SoundDeck/pull/14) |
 | Library tag filter chips + sort; random respects tags | **Done** — merged [PR #15](https://github.com/Poshelestim/SoundDeck/pull/15) |
-| Library UI pagination (page size + prev/next; All = full list) | **In PR** — SOU-54 on optional GET `/api/tracks` `page`/`limit` (SOU-23) |
+| Library UI pagination (page size + prev/next; All = full list) | **Done** — merged [PR #49](https://github.com/Poshelestim/SoundDeck/pull/49) (SOU-54) on optional GET `/api/tracks` `page`/`limit` ([PR #40](https://github.com/Poshelestim/SoundDeck/pull/40) / SOU-23) |
 | Now-playing elapsed/total (ffprobe duration) | **Done** — merged [PR #16](https://github.com/Poshelestim/SoundDeck/pull/16) |
+| Allowed formats `.ogg` / `.opus` | **Done** — merged [PR #48](https://github.com/Poshelestim/SoundDeck/pull/48) |
+| REST API docs (`docs/API.md`) | **Done** — merged [PR #46](https://github.com/Poshelestim/SoundDeck/pull/46) (SOU-52) |
+| Upload constants docs (`docs/CONSTANTS.md`) | **Done** — merged [PR #47](https://github.com/Poshelestim/SoundDeck/pull/47) |
 | Discord chat commands (SOU-18) | **Queued** — post-v1; plan `discord-chat-commands` |
 | Voice commands optional (SOU-19) | **Queued** — after chat commands |
 | Auto-join when humans present (SOU-20) | **Queued** — pairs with existing auto-leave |
 | Discord OAuth (SOU-4 / issue #3) | **Queued** — deferred |
-| Docker / install (SOU-7 / issue #6) | **Done** — Dockerfile + compose + GHCR + entrypoint (SOU-44/46) |
-| uv layout + minimal Docker image | **Done** — pyproject/uv.lock; alpine 3.14 image (~200–260 MB vs 880 MB); entrypoint guards |
+| Docker / install (SOU-7 / issue #6) | **Done** — Dockerfile + compose + GHCR + entrypoint (SOU-44/46); alpine rebuild [PR #43](https://github.com/Poshelestim/SoundDeck/pull/43) |
+| uv layout + minimal Docker image | **Done** — [PR #43](https://github.com/Poshelestim/SoundDeck/pull/43): pyproject/uv.lock; alpine 3.14 image (~200–260 MB vs 880 MB); entrypoint guards |
 | Data folder layout (SOU-47) | **Done** — defaults `data/sounddeck.db`, `data/uploads/`, `data/backgrounds/`; keep `SOUNDDECK_*`; migrate script |
-| README polish (SOU-8 / issue #7) | **Queued** |
-| Тесты | **Актуальны** through Docker/data-layout (`test_docker_paths`, `test_data_layout`, …); Selenium UI test often **skipped** in cloud CI |
+| README polish (SOU-8 / issue #7) | **Queued** — bilingual How-to + Docker/GHCR notes already on `main`; remaining polish TBD |
+| Тесты | **Актуальны** through uv/Docker/pagination (`test_api`, `test_sound_manager`, `test_docker_paths`, `test_data_layout`, …); Selenium UI test often **skipped** in cloud CI |
 
-**UI note:** ▶ next to a track = **browser preview**; Discord playback goes through **«В очередь»** (enqueue) or **«Случайный»**, not the preview button.
+**UI note:** ▶ next to a track = **browser preview**; Discord playback goes through **«В очередь»** (enqueue) / batch enqueue / **«Случайный»**, not the preview button.
+
+**UI pagination (SOU-54):** library page size **Все / All** omits `page`/`limit` (full filtered list); **25 / 50 / 100** sends both (API max **100**). Filter, sort, and page-size changes reset to page **1**. Multi-select / batch actions apply to the **loaded page** only. Details: [`docs/API.md`](API.md).
 
 ---
 
@@ -84,14 +89,20 @@ Store (не в git): plan, preferences, test inventory, handoff source in Cursor
 - **Sort / tag filter (PR #15):** library tag filter chips + sort options; random enqueue respects selected tag filter.
 - **Now-playing duration (PR #16):** ffprobe duration at Discord play start (`media_duration.py`); progress on queue/Discord status APIs; elapsed/total in UI.
 - **Data folder layout (SOU-47):** local defaults `data/sounddeck.db`, `data/uploads/`, `data/backgrounds/` (align with Docker `./data`); keep `SOUNDDECK_*` overrides; `scripts/migrate_to_data_dir.py` for old root paths.
-- **uv layout + minimal image (`uv-migration`):** `pyproject.toml` + `uv.lock` replace `requirements.txt`/`pytest.ini`; Dockerfile builder `uv:python3.14-alpine` + runtime `python:3.14-alpine` with apk ffmpeg/opus/libsodium (image ~200–260 MB vs 880 MB); entrypoint write/db-dir guards; `tests/` excluded from image.
+- **uv layout + minimal image (PR #43):** `pyproject.toml` + `uv.lock` replace `requirements.txt`/`pytest.ini`; Dockerfile builder `uv:python3.14-alpine` + runtime `python:3.14-alpine` with apk ffmpeg/opus/libsodium (image ~200–260 MB vs 880 MB); entrypoint write/db-dir guards; `tests/` excluded from image.
+- **REST API docs (PR #46 / SOU-52):** [`docs/API.md`](API.md) for pagination, suggest-tags, disk, restart, self-deaf, duplicate/limits, global autoLoudness, multi-select batch.
+- **Upload constants docs (PR #47):** [`docs/CONSTANTS.md`](CONSTANTS.md) for `SOUNDDECK_MAX_UPLOAD_BYTES`, `MIN_UPLOAD_FREE_BYTES`, `ALLOWED_EXTENSIONS`.
+- **`.ogg` / `.opus` (PR #48):** added to `ALLOWED_EXTENSIONS` (upload + orphan cleanup); play via existing FFmpeg path.
+- **Library UI pagination (PR #49 / SOU-54):** Tracks toolbar page size + prev/next on optional GET `/api/tracks` `page`/`limit` (SOU-23 / PR #40); **Все** = full list.
 - **Duplicate upload hash (SOU-51):** SHA-256 `content_hash`; identical bytes → `409` `duplicate_track`.
-- **Hard limits docs + upload env (SOU-53):** README table; `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited; positive = byte cap) for Flask + SoundManager; symbol reference [`docs/CONSTANTS.md`](CONSTANTS.md).
+- **Hard limits docs + upload env (SOU-53 / PR #44):** README table; `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited; positive = byte cap) for Flask + SoundManager; symbol reference [`docs/CONSTANTS.md`](CONSTANTS.md).
 - **Local Discord setup (SOU-2):** Developer Portal bot created; token in local `.env` (not committed); FFmpeg installed; bot online.
 
 **Hard limits (see README):** upload default **unlimited** (`-1`; optional positive cap e.g. 50 MiB); formats `.mp3/.wav/.flac/.m4a/.ogg/.opus`; disk guard **1 GiB** free; queue pending **15**; volume **0–200%**; LUFS default **−16** (−50…0); duplicate SHA-256; auto-fill **off**. Constants detail: [`docs/CONSTANTS.md`](CONSTANTS.md).
 
 **REST API:** [`docs/API.md`](API.md) — tracks pagination (`page`/`limit`), `GET /api/tracks/suggest-tags`, `GET /api/disk`, `POST /api/system/restart`, `POST /api/discord/self-deaf`, upload duplicate/limits, global `autoLoudness`, multi-select `POST /api/queue/batch` + `POST /api/tracks/bulk-tags`.
+
+**Deploy notes:** prefer Compose (`./data` → `/data`, `.env` `DISCORD_TOKEN`); image uid-agnostic — run with `user:` / `--user` matching data-mount owner; GHCR `ghcr.io/poshelestim/sounddeck:latest` without local rebuild; `SOUNDDECK_WATCHDOG=1` + `restart: unless-stopped` for UI **Перезапуск**. Details: repo `README.md` Docker section.
 
 ---
 
@@ -129,16 +140,15 @@ Store (не в git): plan, preferences, test inventory, handoff source in Cursor
 
 ## 7. План и текущий / следующий шаг
 
-**План (кратко):** v1 localhost soundboard → Discord playback → UX polish (#11–#16 landed) → (далее) chat/voice/auto-join → README / Docker / OAuth.
+**План (кратко):** v1 localhost soundboard → Discord playback → UX polish (#11–#16 + uv/alpine/API/CONSTANTS/.ogg/.opus/UI pagination landed) → (далее) chat/voice/auto-join → README polish / OAuth.
 
-**Текущий шаг:** `main` at `0f63049` (through PR #16 now-playing duration); handoff refreshed after #11–#16.
+**Текущий шаг / current as of:** `main` at `24475a3` (2026-12-13 Europe/Moscow) — through PR #49 Tracks UI pagination (SOU-54); handoff refreshed from last tip note through HEAD (#43/#46/#47/#48/#49).
 
 **Следующий шаг (queued backlog):**
 1. **SOU-18** — Discord chat commands (prefix; mirror UI/API; auth/allowlist TBD).
 2. **SOU-19** — Voice commands (optional; after chat commands).
 3. **SOU-20** — Auto-join when humans present (pairs with auto-leave #12).
-4. **SOU-8 / issue #7** — README polish (setup, Discord bot, FFmpeg, run).
-5. **SOU-7 / issue #6** — Docker / install template.
-6. **SOU-4 / issue #3** — Discord OAuth — **deferred** until after docs/install polish.
+4. **SOU-8 / issue #7** — README polish (remaining; bilingual How-to + Docker/GHCR already on `main`).
+5. **SOU-4 / issue #3** — Discord OAuth — **deferred** until after docs polish.
 
 Optional polish (не блокеры): IntegrityError JSON, hold refcount, release fail-path — см. §6.
