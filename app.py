@@ -8,6 +8,7 @@ import atexit
 import logging
 import os
 import random
+import shutil
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -26,6 +27,18 @@ BASE_DIR = Path(__file__).resolve().parent
 # Local defaults live under data/ (aligned with Docker ./data → /data).
 # RU: Локальные defaults под data/ (как Docker ./data → /data).
 DATA_DIR = BASE_DIR / "data"
+
+# Reject new uploads when the uploads volume has less than 1 GiB free (SOU-22).
+# RU: Отклонять новые загрузки, если на томе uploads меньше 1 ГиБ свободно (SOU-22).
+MIN_UPLOAD_FREE_BYTES = 1 * 1024 ** 3
+
+# User-facing reject copy (UI toasts API `error` as-is; product UI is RU).
+# EN equivalent: "Not enough free disk space (need at least 1 GB free)".
+# RU: Текст отказа для пользователя (тост показывает `error` как есть; UI на RU).
+# EN-эквивалент: "Not enough free disk space (need at least 1 GB free)".
+INSUFFICIENT_DISK_ERROR_RU = (
+    "Недостаточно места на диске (нужно минимум 1 ГБ свободно)"
+)
 
 # Module-level handles rebound by create_app() / tests.
 # RU: Модульные хендлы, которые create_app()/тесты переназначают.
@@ -130,6 +143,41 @@ def _error(message: str, status: int = 400, **extra):
     """
     payload = {"ok": False, "error": message, **extra}
     return jsonify(payload), status
+
+
+def _disk_usage_payload(directory: Path | None = None) -> dict:
+    """Return free/total/used bytes for the uploads volume via ``shutil.disk_usage``.
+    RU: Свободные/всего/занято байт для тома uploads через ``shutil.disk_usage``.
+
+    Uses the uploads directory (SOU-22) so Docker bind mounts report the host volume.
+    RU: Берёт каталог uploads (SOU-22), чтобы bind-mount Docker отражал том хоста.
+    """
+    root = Path(directory) if directory is not None else UPLOAD_DIR
+    usage = shutil.disk_usage(root)
+    return {
+        "path": str(root),
+        "freeBytes": usage.free,
+        "totalBytes": usage.total,
+        "usedBytes": usage.used,
+        "minFreeBytes": MIN_UPLOAD_FREE_BYTES,
+        "uploadAllowed": usage.free >= MIN_UPLOAD_FREE_BYTES,
+    }
+
+
+def _insufficient_disk_response(disk: dict | None = None):
+    """JSON 507 when uploads volume free space is under the 1 GiB guard.
+    RU: JSON 507, когда свободное место тома uploads ниже порога 1 ГиБ.
+
+    ``error`` is the RU toast string; EN: "Not enough free disk space (need ≥ 1 GB)".
+    RU: ``error`` — RU-строка для тоста; EN: "Not enough free disk space (need ≥ 1 GB)".
+    """
+    payload = disk if disk is not None else _disk_usage_payload()
+    return _error(
+        INSUFFICIENT_DISK_ERROR_RU,
+        507,
+        code="insufficient_disk",
+        disk=payload,
+    )
 
 
 def _queue_full_response(exc: QueueFullError):
@@ -252,11 +300,22 @@ def _register_routes(flask_app: Flask) -> None:
         """Upload a new audio file (optional nickname/tags/autoLoudness).
         RU: Загружает новый аудиофайл (никнейм/теги/autoLoudness необязательны).
 
+        Rejects with JSON 507 / ``insufficient_disk`` when uploads free space
+        is under 1 GiB (SOU-22) — checked before saving the file.
+        RU: Отклоняет JSON 507 / ``insufficient_disk``, если свободно < 1 ГиБ
+        на томе uploads (SOU-22) — проверка до сохранения файла.
+
         autoLoudness measures FFmpeg loudnorm input_i and sets track.volume to
         the global target LUFS without re-encoding the file.
         RU: autoLoudness меряет FFmpeg loudnorm input_i и ставит track.volume под
         глобальный target LUFS без перекодирования файла.
         """
+        # Guard disk space before reading/saving the upload (SOU-22).
+        # RU: Проверяем место на диске до чтения/сохранения загрузки (SOU-22).
+        disk = _disk_usage_payload()
+        if not disk["uploadAllowed"]:
+            return _insufficient_disk_response(disk)
+
         file = request.files.get("file")
         nickname = request.form.get("nickname")
         tags = _parse_tags(request.form.get("tags", ""))
@@ -271,6 +330,18 @@ def _register_routes(flask_app: Flask) -> None:
             auto_loudness=auto_loudness,
         )
         return jsonify({"ok": True, "track": track}), 201
+
+    @flask_app.get("/api/disk")
+    def api_get_disk():
+        """Return free/total disk space for the uploads volume (SOU-22).
+        RU: Возвращает свободное/общее место на томе uploads (SOU-22).
+
+        Values come from ``shutil.disk_usage(UPLOAD_DIR)``. ``uploadAllowed`` is
+        false when free bytes are under the 1 GiB guard used by POST /api/tracks.
+        RU: Значения из ``shutil.disk_usage(UPLOAD_DIR)``. ``uploadAllowed`` = false,
+        когда свободно меньше порога 1 ГиБ, которым пользуется POST /api/tracks.
+        """
+        return jsonify({"ok": True, "disk": _disk_usage_payload()})
 
     @flask_app.get("/api/settings")
     def api_get_settings():

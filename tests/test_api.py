@@ -53,6 +53,88 @@ def test_index_ok(flask_client):
     assert "function renderTagFilterChips" in html
     assert 'params.append("tag"' in html
     assert 'params.set("sort"' in html
+    # Free-space label + refresh near upload (SOU-22).
+    # RU: Подпись свободного места + refresh у загрузки (SOU-22).
+    assert 'id="disk-free"' in html
+    assert 'id="btn-upload"' in html
+    assert "function refreshDisk" in html
+    assert "function renderDisk" in html
+    assert 'api("/api/disk")' in html
+
+
+def test_disk_usage_endpoint(flask_client):
+    """GET /api/disk reports uploads-volume free/total via shutil.disk_usage (SOU-22).
+    RU: GET /api/disk отдаёт свободное/всего тома uploads через shutil.disk_usage (SOU-22).
+    """
+    import app as app_module
+
+    res = flask_client.get("/api/disk")
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["ok"] is True
+    disk = body["disk"]
+    assert disk["path"] == str(app_module.UPLOAD_DIR)
+    assert isinstance(disk["freeBytes"], int) and disk["freeBytes"] >= 0
+    assert isinstance(disk["totalBytes"], int) and disk["totalBytes"] > 0
+    assert isinstance(disk["usedBytes"], int) and disk["usedBytes"] >= 0
+    assert disk["minFreeBytes"] == app_module.MIN_UPLOAD_FREE_BYTES
+    assert disk["uploadAllowed"] is (disk["freeBytes"] >= app_module.MIN_UPLOAD_FREE_BYTES)
+    # free + used should not exceed total (filesystem accounting can leave slack).
+    # RU: free + used не должны превышать total (у ФС бывает запас в учёте).
+    assert disk["freeBytes"] + disk["usedBytes"] <= disk["totalBytes"]
+
+
+def test_upload_rejected_when_disk_below_one_gib(flask_client, monkeypatch):
+    """POST /api/tracks returns 507 JSON when uploads free space is under 1 GiB.
+    RU: POST /api/tracks возвращает JSON 507, если свободно на uploads < 1 ГиБ.
+
+    Mocks shutil.disk_usage so the real temp volume (usually large) cannot mask the guard.
+    Asserts RU error toast text, code, and that no track was saved.
+    RU: Мокает shutil.disk_usage, чтобы реальный temp-том (обычно большой) не скрыл guard.
+    Проверяет RU-текст тоста, code и что трек не сохранён.
+    """
+    import app as app_module
+    from collections import namedtuple
+
+    Usage = namedtuple("Usage", "total used free")
+    # 512 MiB free — under the 1 GiB guard.
+    # RU: 512 МиБ свободно — ниже порога 1 ГиБ.
+    low = Usage(total=10 * 1024 ** 3, used=9 * 1024 ** 3 + 512 * 1024 ** 2, free=512 * 1024 ** 2)
+    monkeypatch.setattr(app_module.shutil, "disk_usage", lambda _path: low)
+
+    res = _upload(flask_client, nickname="Blocked")
+    assert res.status_code == 507
+    body = res.get_json()
+    assert body["ok"] is False
+    assert body["error"] == app_module.INSUFFICIENT_DISK_ERROR_RU
+    assert body["code"] == "insufficient_disk"
+    assert body["disk"]["freeBytes"] == low.free
+    assert body["disk"]["uploadAllowed"] is False
+    assert body["disk"]["minFreeBytes"] == app_module.MIN_UPLOAD_FREE_BYTES
+    assert flask_client.get("/api/tracks").get_json()["tracks"] == []
+
+
+def test_upload_allowed_when_disk_above_one_gib(flask_client, monkeypatch):
+    """POST /api/tracks still succeeds when mocked free space is above 1 GiB.
+    RU: POST /api/tracks всё ещё успешен, когда mocked свободно > 1 ГиБ.
+
+    Pins disk_usage above the guard so CI hosts with unusual free space stay deterministic.
+    RU: Фиксирует disk_usage выше порога, чтобы CI с необычным свободным местом был детерминирован.
+    """
+    import app as app_module
+    from collections import namedtuple
+
+    Usage = namedtuple("Usage", "total used free")
+    plenty = Usage(total=100 * 1024 ** 3, used=50 * 1024 ** 3, free=50 * 1024 ** 3)
+    monkeypatch.setattr(app_module.shutil, "disk_usage", lambda _path: plenty)
+
+    res = _upload(flask_client, nickname="OkSpace")
+    assert res.status_code == 201
+    body = res.get_json()
+    assert body["ok"] is True
+    assert body["track"]["nickname"] == "OkSpace"
+    listed = flask_client.get("/api/tracks").get_json()["tracks"]
+    assert len(listed) == 1
 
 
 def test_tracks_crud_and_media(flask_client):
