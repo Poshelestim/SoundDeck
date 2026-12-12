@@ -149,9 +149,20 @@ def _disk_usage_payload(directory: Path | None = None) -> dict:
     """Return free/total/used bytes for the uploads volume via ``shutil.disk_usage``.
     RU: Свободные/всего/занято байт для тома uploads через ``shutil.disk_usage``.
 
-    Uses the uploads directory (SOU-22) so Docker bind mounts report the host volume.
-    RU: Берёт каталог uploads (SOU-22), чтобы bind-mount Docker отражал том хоста.
+    Uses the uploads directory (SOU-22) so Docker bind mounts report the host volume
+    rather than the container's rootfs. Shared by GET /api/disk and the POST /api/tracks
+    free-space guard so UI and reject path agree on the same numbers.
+    RU: Берёт каталог uploads (SOU-22), чтобы bind-mount Docker отражал том хоста,
+    а не rootfs контейнера. Общий для GET /api/disk и guard POST /api/tracks —
+    UI и отказ видят одни и те же цифры.
+
+    Payload keys: ``path``, ``freeBytes``, ``totalBytes``, ``usedBytes``,
+    ``minFreeBytes`` (1 GiB constant), ``uploadAllowed`` (free >= min).
+    RU: Ключи: ``path``, ``freeBytes``, ``totalBytes``, ``usedBytes``,
+    ``minFreeBytes`` (константа 1 ГиБ), ``uploadAllowed`` (free >= min).
     """
+    # Default to the live UPLOAD_DIR rebound by create_app / tests.
+    # RU: По умолчанию живой UPLOAD_DIR, который переназначают create_app / тесты.
     root = Path(directory) if directory is not None else UPLOAD_DIR
     usage = shutil.disk_usage(root)
     return {
@@ -168,9 +179,17 @@ def _insufficient_disk_response(disk: dict | None = None):
     """JSON 507 when uploads volume free space is under the 1 GiB guard.
     RU: JSON 507, когда свободное место тома uploads ниже порога 1 ГиБ.
 
-    ``error`` is the RU toast string; EN: "Not enough free disk space (need ≥ 1 GB)".
-    RU: ``error`` — RU-строка для тоста; EN: "Not enough free disk space (need ≥ 1 GB)".
+    ``error`` is the RU toast string (UI shows it as-is); EN equivalent:
+    "Not enough free disk space (need at least 1 GB free)".
+    Includes ``code: insufficient_disk`` and a ``disk`` snapshot so clients can
+    refresh the free-space label without a second GET /api/disk.
+    RU: ``error`` — RU-строка для тоста (UI показывает как есть); EN-эквивалент:
+    "Not enough free disk space (need at least 1 GB free)".
+    Добавляет ``code: insufficient_disk`` и снимок ``disk``, чтобы клиент мог
+    обновить подпись свободного места без повторного GET /api/disk.
     """
+    # Reuse a just-computed snapshot when the caller already measured usage.
+    # RU: Переиспользуем только что посчитанный снимок, если caller уже мерил usage.
     payload = disk if disk is not None else _disk_usage_payload()
     return _error(
         INSUFFICIENT_DISK_ERROR_RU,
@@ -301,9 +320,13 @@ def _register_routes(flask_app: Flask) -> None:
         RU: Загружает новый аудиофайл (никнейм/теги/autoLoudness необязательны).
 
         Rejects with JSON 507 / ``insufficient_disk`` when uploads free space
-        is under 1 GiB (SOU-22) — checked before saving the file.
+        is under 1 GiB (SOU-22) — checked *before* reading/saving the multipart
+        file so a near-full volume does not grow further. Same threshold and
+        payload shape as GET /api/disk (``uploadAllowed`` / ``minFreeBytes``).
         RU: Отклоняет JSON 507 / ``insufficient_disk``, если свободно < 1 ГиБ
-        на томе uploads (SOU-22) — проверка до сохранения файла.
+        на томе uploads (SOU-22) — проверка *до* чтения/сохранения multipart,
+        чтобы почти полный том не рос дальше. Тот же порог и форма payload, что
+        у GET /api/disk (``uploadAllowed`` / ``minFreeBytes``).
 
         autoLoudness measures FFmpeg loudnorm input_i and sets track.volume to
         the global target LUFS without re-encoding the file.
@@ -311,7 +334,9 @@ def _register_routes(flask_app: Flask) -> None:
         глобальный target LUFS без перекодирования файла.
         """
         # Guard disk space before reading/saving the upload (SOU-22).
+        # Fail closed: any free < 1 GiB → 507 + RU toast; no SoundManager write.
         # RU: Проверяем место на диске до чтения/сохранения загрузки (SOU-22).
+        # Fail closed: свободно < 1 ГиБ → 507 + RU-тост; без записи в SoundManager.
         disk = _disk_usage_payload()
         if not disk["uploadAllowed"]:
             return _insufficient_disk_response(disk)
@@ -337,9 +362,13 @@ def _register_routes(flask_app: Flask) -> None:
         RU: Возвращает свободное/общее место на томе uploads (SOU-22).
 
         Values come from ``shutil.disk_usage(UPLOAD_DIR)``. ``uploadAllowed`` is
-        false when free bytes are under the 1 GiB guard used by POST /api/tracks.
+        false when free bytes are under the 1 GiB guard used by POST /api/tracks —
+        the UI uses this to disable «Добавить» and show a warn/err label.
+        Read-only; does not create files or change settings.
         RU: Значения из ``shutil.disk_usage(UPLOAD_DIR)``. ``uploadAllowed`` = false,
-        когда свободно меньше порога 1 ГиБ, которым пользуется POST /api/tracks.
+        когда свободно меньше порога 1 ГиБ у POST /api/tracks — UI отключает
+        «Добавить» и показывает warn/err подпись. Только чтение; файлы и settings
+        не меняет.
         """
         return jsonify({"ok": True, "disk": _disk_usage_payload()})
 

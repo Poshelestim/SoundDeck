@@ -53,18 +53,24 @@ def test_index_ok(flask_client):
     assert "function renderTagFilterChips" in html
     assert 'params.append("tag"' in html
     assert 'params.set("sort"' in html
-    # Free-space label + refresh near upload (SOU-22).
-    # RU: Подпись свободного места + refresh у загрузки (SOU-22).
+    # Free-space label + refresh near upload (SOU-22): DOM ids, helpers, GET path.
+    # RU: Подпись свободного места + refresh у загрузки (SOU-22): id DOM, хелперы, GET-путь.
     assert 'id="disk-free"' in html
     assert 'id="btn-upload"' in html
     assert "function refreshDisk" in html
     assert "function renderDisk" in html
+    assert "function formatGiB" in html
     assert 'api("/api/disk")' in html
 
 
 def test_disk_usage_endpoint(flask_client):
     """GET /api/disk reports uploads-volume free/total via shutil.disk_usage (SOU-22).
     RU: GET /api/disk отдаёт свободное/всего тома uploads через shutil.disk_usage (SOU-22).
+
+    Contract: path matches create_app UPLOAD_DIR, byte fields are non-negative ints,
+    minFreeBytes is the 1 GiB constant, and uploadAllowed matches free >= min.
+    RU: Контракт: path = UPLOAD_DIR из create_app, байтовые поля — неотрицательные int,
+    minFreeBytes — константа 1 ГиБ, uploadAllowed соответствует free >= min.
     """
     import app as app_module
 
@@ -89,16 +95,16 @@ def test_upload_rejected_when_disk_below_one_gib(flask_client, monkeypatch):
     RU: POST /api/tracks возвращает JSON 507, если свободно на uploads < 1 ГиБ.
 
     Mocks shutil.disk_usage so the real temp volume (usually large) cannot mask the guard.
-    Asserts RU error toast text, code, and that no track was saved.
+    Asserts RU error toast text, code, embedded disk snapshot, and that no track was saved.
     RU: Мокает shutil.disk_usage, чтобы реальный temp-том (обычно большой) не скрыл guard.
-    Проверяет RU-текст тоста, code и что трек не сохранён.
+    Проверяет RU-текст тоста, code, вложенный снимок disk и что трек не сохранён.
     """
     import app as app_module
     from collections import namedtuple
 
     Usage = namedtuple("Usage", "total used free")
-    # 512 MiB free — under the 1 GiB guard.
-    # RU: 512 МиБ свободно — ниже порога 1 ГиБ.
+    # 512 MiB free — under the 1 GiB guard (exact freeBytes echoed in the 507 body).
+    # RU: 512 МиБ свободно — ниже порога 1 ГиБ (точный freeBytes в теле 507).
     low = Usage(total=10 * 1024 ** 3, used=9 * 1024 ** 3 + 512 * 1024 ** 2, free=512 * 1024 ** 2)
     monkeypatch.setattr(app_module.shutil, "disk_usage", lambda _path: low)
 
@@ -119,7 +125,9 @@ def test_upload_allowed_when_disk_above_one_gib(flask_client, monkeypatch):
     RU: POST /api/tracks всё ещё успешен, когда mocked свободно > 1 ГиБ.
 
     Pins disk_usage above the guard so CI hosts with unusual free space stay deterministic.
+    Complements the reject test: same mock seam, opposite side of the threshold.
     RU: Фиксирует disk_usage выше порога, чтобы CI с необычным свободным местом был детерминирован.
+    Дополняет reject-тест: тот же шов мока, другая сторона порога.
     """
     import app as app_module
     from collections import namedtuple
