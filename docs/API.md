@@ -244,7 +244,7 @@ Prefer `python scripts/run_watchdog.py` or Compose (`SOUNDDECK_WATCHDOG=1` + `re
 | Duplicate audio | SHA-256 | `409` `duplicate_track` |
 | Pending queue | **15** | `409` `queue_full` |
 
-See also README **Hard limits**.
+See also README **Hard limits** and [`docs/CONSTANTS.md`](CONSTANTS.md) (symbol / env / HTTP notes).
 
 ---
 
