@@ -27,8 +27,8 @@ logger = logging.getLogger("sounddeck.loudness")
 DEFAULT_TARGET_LUFS = -16.0
 # Soft floor/ceiling for the editable global target (UI + API clamp).
 # RU: Мягкий пол/потолок редактируемой глобальной цели (clamp в UI + API).
-MIN_TARGET_LUFS = -30.0
-MAX_TARGET_LUFS = -5.0
+MIN_TARGET_LUFS = -50.0
+MAX_TARGET_LUFS = 0.0
 
 # Reject absurd scanner readings (silence / broken decode).
 # RU: Отбрасываем абсурдные показания сканера (тишина / битый decode).

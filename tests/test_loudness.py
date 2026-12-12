@@ -38,8 +38,9 @@ def test_clamp_target_lufs():
     RU: Глобальная цель LUFS ограничивается поддерживаемым диапазоном.
     """
     assert clamp_target_lufs(-16) == -16.0
-    assert clamp_target_lufs(-100) == -30.0
-    assert clamp_target_lufs(0) == -5.0
+    assert clamp_target_lufs(-100) == -50.0
+    assert clamp_target_lufs(5) == 0.0
+    assert clamp_target_lufs(0) == 0.0
     with pytest.raises(ValueError):
         clamp_target_lufs("nope")
 
@@ -216,6 +217,8 @@ def test_ui_exposes_auto_loudness_and_target_controls(flask_client):
     assert "checked" in html
     assert "авторегулировка громкости" in html
     assert 'id="target-lufs"' in html
+    assert 'min="-50"' in html
+    assert 'max="0"' in html
     assert 'id="btn-save-target-lufs"' in html
     assert 'fd.set("autoLoudness"' in html
     assert "/api/settings" in html
