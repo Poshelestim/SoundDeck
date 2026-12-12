@@ -9,20 +9,57 @@ import time
 import uuid
 from typing import Any, Callable
 
+# Hard cap on *pending* queue length (now-playing does not count).
+# Clearer UX: the queue panel count matches the limit; NP is a separate slot.
+# RU: Жёсткий лимит длины *ожидающей* очереди (now-playing не считается).
+# Понятнее для UX: счётчик панели очереди = лимит; NP — отдельный слот.
+DEFAULT_MAX_QUEUE_SIZE = 15
+
+# User-facing reject copy (UI toasts API `error` as-is; product UI is RU).
+# EN equivalent: "Queue is full (max 15)".
+# RU: Текст отказа для пользователя (тост показывает `error` как есть; UI на RU).
+# EN-эквивалент: "Queue is full (max 15)".
+QUEUE_FULL_ERROR_RU = f"Очередь заполнена (макс. {DEFAULT_MAX_QUEUE_SIZE})"
+
+
+class QueueFullError(Exception):
+    """Raised when enqueue would exceed the pending-queue size limit.
+    RU: Выбрасывается, если enqueue превысил бы лимит длины ожидающей очереди.
+
+    Carries a RU user message (shown in API JSON / UI toast) and max_size.
+    RU: Несёт RU-сообщение для пользователя (API JSON / UI toast) и max_size.
+    """
+
+    def __init__(self, message: str | None = None, *, max_size: int = DEFAULT_MAX_QUEUE_SIZE) -> None:
+        self.max_size = max_size
+        self.message = message or f"Очередь заполнена (макс. {max_size})"
+        super().__init__(self.message)
+
 
 class QueueService:
     """Thread-safe FIFO queue with optional now-playing marker and listeners.
     RU: Потокобезопасная FIFO-очередь с маркером now-playing и слушателями.
+
+    Size limit applies to pending items only (``len(queue)``), not nowPlaying.
+    Default max is 15; configurable max (≤30) is deferred unless settings land later.
+    RU: Лимит — только ожидающие элементы (``len(queue)``), не nowPlaying.
+    По умолчанию макс. 15; настраиваемый макс. (≤30) отложен, пока нет settings.
     """
 
-    def __init__(self) -> None:
-        """Initialize empty queue state and listener list.
-        RU: Инициализирует пустое состояние очереди и список слушателей.
+    def __init__(self, *, max_size: int = DEFAULT_MAX_QUEUE_SIZE) -> None:
+        """Initialize empty queue state, listener list, and pending-size cap.
+        RU: Инициализирует пустую очередь, слушателей и лимит ожидающих.
+
+        ``max_size`` must be >= 1 (tests may use a smaller cap than production 15).
+        RU: ``max_size`` должен быть >= 1 (в тестах можно меньший лимит, чем 15).
         """
+        if max_size < 1:
+            raise ValueError("max_size must be >= 1")
         self._lock = threading.RLock()
         self._items: list[dict[str, Any]] = []
         self._now_playing: dict[str, Any] | None = None
         self._on_change: list[Callable[[], None]] = []
+        self._max_size = int(max_size)
 
     def add_listener(self, callback: Callable[[], None]) -> None:
         """Register a callback invoked after queue mutations.
@@ -59,6 +96,8 @@ class QueueService:
                 "nowPlaying": now_playing,
                 "queue": [dict(item) for item in self._items],
                 "progress": self._progress_from_now_playing(now_playing),
+                # Pending-only cap (nowPlaying excluded). RU: Лимит только pending.
+                "maxSize": self._max_size,
             }
 
     @staticmethod
@@ -143,9 +182,35 @@ class QueueService:
                 self._now_playing["durationSec"] = value
             return True
 
+    @property
+    def max_size(self) -> int:
+        """Maximum number of pending (not now-playing) queue items.
+        RU: Максимум ожидающих элементов очереди (без now-playing).
+        """
+        return self._max_size
+
+    def pending_count(self) -> int:
+        """Return the current pending queue length (excludes now-playing).
+        RU: Текущая длина ожидающей очереди (без now-playing).
+        """
+        with self._lock:
+            return len(self._items)
+
+    def is_full(self) -> bool:
+        """True when pending length has reached the size cap (enqueue will reject).
+        RU: True, если длина pending достигла лимита (enqueue отклонит).
+        """
+        with self._lock:
+            return len(self._items) >= self._max_size
+
     def enqueue(self, track: dict[str, Any]) -> dict[str, Any]:
         """Append a library track as a queue item and notify listeners.
         RU: Добавляет трек библиотеки в очередь и уведомляет слушателей.
+
+        Rejects with QueueFullError when pending length already equals max_size.
+        Now-playing does not consume a pending slot (limit is queue list only).
+        RU: QueueFullError, если длина pending уже равна max_size.
+        Now-playing не занимает слот pending (лимит только список очереди).
 
         Copies track.volume into the queue item for Discord playback snapshots.
         RU: Копирует track.volume в элемент очереди для снимков Discord playback.
@@ -168,6 +233,10 @@ class QueueService:
             "volume": volume,
         }
         with self._lock:
+            # Cap pending only — NP can still play while 15 wait.
+            # RU: Лимит только pending — NP может играть при 15 ожидающих.
+            if len(self._items) >= self._max_size:
+                raise QueueFullError(max_size=self._max_size)
             self._items.append(item)
             payload = dict(item)
         self._notify()
