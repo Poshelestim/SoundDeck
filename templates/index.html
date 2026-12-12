@@ -178,6 +178,28 @@
       color: var(--muted);
       font-size: 0.78rem;
     }
+    .item .volume-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .item .volume-row label {
+      margin: 0;
+      min-width: 4.5rem;
+    }
+    .item .volume-row input[type="range"] {
+      flex: 1 1 120px;
+      min-width: 100px;
+      accent-color: var(--accent-2);
+    }
+    .item .volume-pct {
+      font-variant-numeric: tabular-nums;
+      font-size: 0.82rem;
+      color: var(--muted);
+      min-width: 3.2rem;
+    }
     .actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: end; align-content: start; }
 
     .now {
@@ -430,6 +452,9 @@
         const tagsHtml = tags.length
           ? `<div class="tags">${tags.map(tag => `<span class="tag-chip">${escapeHtml(tag)}</span>`).join("")}</div>`
           : `<div class="tags-empty">Без тегов</div>`;
+        // Volume stored as 0.0–2.0; slider uses percent 0–200.
+        // RU: Громкость хранится как 0.0–2.0; слайдер в процентах 0–200.
+        const volumePct = Math.round(clampVolume(t.volume) * 100);
         const li = document.createElement("li");
         li.className = "item";
         li.innerHTML = `
@@ -437,6 +462,11 @@
             <div class="name">${escapeHtml(t.nickname || t.title)}</div>
             <div class="meta">#${t.index} · ${escapeHtml(t.originalName)} · id ${escapeHtml(t.id.slice(0, 8))}…</div>
             ${tagsHtml}
+            <div class="volume-row">
+              <label for="vol-${escapeHtml(t.id)}">Громкость</label>
+              <input id="vol-${escapeHtml(t.id)}" type="range" min="0" max="200" step="1" value="${volumePct}" data-act="volume">
+              <span class="volume-pct" data-act="volume-label">${volumePct}%</span>
+            </div>
           </div>
           <div class="actions">
             <button type="button" data-act="preview">▶</button>
@@ -445,8 +475,31 @@
             <button type="button" data-act="tags">Tags</button>
             <button type="button" data-act="delete" class="danger">Delete</button>
           </div>`;
+        const volInput = li.querySelector('[data-act="volume"]');
+        const volLabel = li.querySelector('[data-act="volume-label"]');
+        volInput.oninput = () => {
+          volLabel.textContent = `${volInput.value}%`;
+        };
+        volInput.onchange = async () => {
+          const next = Number(volInput.value) / 100;
+          try {
+            await api(`/api/tracks/${t.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({ volume: next }),
+            });
+            t.volume = next;
+            toast(`Громкость: ${Math.round(next * 100)}%`);
+          } catch (e) {
+            volInput.value = String(volumePct);
+            volLabel.textContent = `${volumePct}%`;
+            toast(e.message, true);
+          }
+        };
         li.querySelector('[data-act="preview"]').onclick = () => {
           preview.src = t.url;
+          // HTMLMediaElement.volume is 0–1; Discord can still boost above 100%.
+          // RU: HTMLMediaElement.volume — 0–1; Discord может усиливать выше 100%.
+          preview.volume = Math.min(1, clampVolume(t.volume));
           previewTitle.textContent = t.nickname || t.title;
           preview.play().catch(() => {});
         };
@@ -598,6 +651,13 @@
       return String(s ?? "").replace(/[&<>"']/g, ch => ({
         "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
       })[ch]);
+    }
+
+    /** Clamp API volume into the supported 0.0–2.0 range (default 1.0). */
+    function clampVolume(raw) {
+      const n = Number(raw);
+      if (!Number.isFinite(n)) return 1;
+      return Math.max(0, Math.min(2, n));
     }
 
     async function refreshTracks() {

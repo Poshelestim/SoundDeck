@@ -20,12 +20,14 @@ def test_add_list_and_stable_id(sound_manager, wav_file_storage):
     assert track["originalName"] == "clip.wav"
     assert track["nickname"] == "Clip"
     assert track["tags"] == []
+    assert track["volume"] == 1.0
     assert track["filename"].endswith(".wav")
     assert Path(track["path"]).exists()
 
     listed = sound_manager.list_tracks()
     assert len(listed) == 1
     assert listed[0]["id"] == track["id"]
+    assert listed[0]["volume"] == 1.0
 
 
 def test_add_defaults_nickname_from_stem(sound_manager, wav_file_storage):
@@ -93,6 +95,81 @@ def test_update_tags(sound_manager, sample_track):
     """
     updated = sound_manager.update_tags(sample_track["id"], ["a", "b"])
     assert updated["tags"] == ["a", "b"]
+
+
+def test_update_volume_clamps_and_persists(sound_manager, sample_track):
+    """update_volume clamps to 0–2 and persists on get/list.
+    RU: update_volume ограничивает 0–2 и сохраняется в get/list.
+    """
+    low = sound_manager.update_volume(sample_track["id"], -5)
+    assert low["volume"] == 0.0
+    high = sound_manager.update_volume(sample_track["id"], 9)
+    assert high["volume"] == 2.0
+    mid = sound_manager.update_volume(sample_track["id"], 1.25)
+    assert mid["volume"] == pytest.approx(1.25)
+    fetched = sound_manager.get_track(sample_track["id"])
+    assert fetched is not None
+    assert fetched["volume"] == pytest.approx(1.25)
+    assert sound_manager.list_tracks()[0]["volume"] == pytest.approx(1.25)
+
+
+def test_update_volume_rejects_non_numeric(sound_manager, sample_track):
+    """Non-numeric volume values raise SoundManagerError 400.
+    RU: Нечисловая громкость даёт SoundManagerError 400.
+    """
+    with pytest.raises(SoundManagerError) as exc:
+        sound_manager.update_volume(sample_track["id"], "loud")
+    assert exc.value.status_code == 400
+
+
+def test_volume_column_migrated_for_legacy_schema(tmp_path, wav_file_storage):
+    """Opening a pre-volume SQLite DB adds the volume column safely.
+    RU: Открытие старой SQLite БД без volume безопасно добавляет колонку.
+    """
+    import sqlite3
+
+    from sound_manager import SoundManager
+
+    db_path = tmp_path / "legacy.db"
+    upload_dir = tmp_path / "uploads"
+    upload_dir.mkdir()
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            CREATE TABLE tracks (
+                id TEXT PRIMARY KEY,
+                idx INTEGER NOT NULL UNIQUE,
+                filename TEXT NOT NULL UNIQUE,
+                original_name TEXT NOT NULL,
+                nickname TEXT NOT NULL,
+                tags TEXT NOT NULL DEFAULT '[]',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO tracks (id, idx, filename, original_name, nickname, tags)
+            VALUES ('legacy1', 1, 'legacy1.wav', 'legacy.wav', 'Legacy', '[]')
+            """
+        )
+        conn.commit()
+
+    manager = SoundManager(upload_dir=upload_dir, db_path=db_path)
+    with sqlite3.connect(db_path) as conn:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(tracks)").fetchall()}
+    assert "volume" in cols
+
+    track = manager.get_track("legacy1")
+    assert track is not None
+    assert track["volume"] == 1.0
+    updated = manager.update_volume("legacy1", 0.5)
+    assert updated["volume"] == pytest.approx(0.5)
+
+    # New inserts still work after migration.
+    # RU: Новые вставки после миграции тоже работают.
+    added = manager.add_track(wav_file_storage("fresh.wav"), nickname="Fresh")
+    assert added["volume"] == 1.0
 
 
 def test_delete_removes_db_and_file(sound_manager, sample_track):

@@ -14,7 +14,12 @@ from typing import Any
 import discord
 
 from queue_service import QueueService
-from sound_manager import SoundManager
+from sound_manager import (
+    DEFAULT_TRACK_VOLUME,
+    MAX_TRACK_VOLUME,
+    MIN_TRACK_VOLUME,
+    SoundManager,
+)
 
 logger = logging.getLogger("sounddeck.bot")
 
@@ -737,11 +742,17 @@ class DiscordBotService:
             try:
                 # -nostdin: avoid Windows ffmpeg stdin stalls; -vn: audio-only PCM for Opus.
                 # RU: -nostdin: без зависаний stdin на Windows; -vn: только audio PCM под Opus.
-                source = discord.FFmpegPCMAudio(
+                ffmpeg_source = discord.FFmpegPCMAudio(
                     path,
                     before_options="-nostdin",
                     options="-vn",
                 )
+                # Apply saved per-track gain via PCMVolumeTransformer (0.0–2.0).
+                # Prefer live library volume, fall back to queue snapshot.
+                # RU: Применяем сохранённый gain трека через PCMVolumeTransformer (0.0–2.0).
+                # Сначала живая громкость из библиотеки, иначе снимок из очереди.
+                volume = self._resolve_play_volume(item)
+                source = discord.PCMVolumeTransformer(ffmpeg_source, volume=volume)
             except Exception as exc:  # noqa: BLE001
                 logger.exception("FFmpeg source failed for %s: %s", path, exc)
                 self.queue.clear_now_playing()
@@ -766,7 +777,32 @@ class DiscordBotService:
 
             self._skip_requested = False
             self._voice.play(source, after=after_play)
-            logger.info("Playing %s", item.get("title") or path)
+            logger.info(
+                "Playing %s (volume=%.2f)",
+                item.get("title") or path,
+                volume,
+            )
+
+    def _resolve_play_volume(self, item: dict[str, Any]) -> float:
+        """Resolve clamped playback volume for a queue item (library first).
+        RU: Определяет ограниченную громкость воспроизведения для элемента очереди
+        (сначала библиотека).
+        """
+        raw: Any = None
+        track_id = item.get("trackId")
+        if track_id:
+            track = self.sounds.get_track(str(track_id))
+            if track is not None:
+                raw = track.get("volume")
+        if raw is None:
+            raw = item.get("volume", DEFAULT_TRACK_VOLUME)
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            value = DEFAULT_TRACK_VOLUME
+        if value != value:  # NaN
+            value = DEFAULT_TRACK_VOLUME
+        return max(MIN_TRACK_VOLUME, min(MAX_TRACK_VOLUME, value))
 
     async def _after_track(self) -> None:
         """After a track ends or is skipped, optionally pump the next item.

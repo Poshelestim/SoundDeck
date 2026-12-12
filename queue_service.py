@@ -53,6 +53,14 @@ class QueueService:
         """Append a library track as a queue item and notify listeners.
         RU: Добавляет трек библиотеки в очередь и уведомляет слушателей.
         """
+        # Snapshot volume so Discord play can apply gain without an extra DB hit;
+        # PATCH volume also refreshes matching queue/nowPlaying snapshots.
+        # RU: Снимок volume — Discord применяет gain без лишнего чтения БД;
+        # PATCH volume также обновляет снимки в очереди/nowPlaying.
+        try:
+            volume = float(track.get("volume", 1.0))
+        except (TypeError, ValueError):
+            volume = 1.0
         item = {
             "itemId": uuid.uuid4().hex,
             "trackId": track["id"],
@@ -60,6 +68,7 @@ class QueueService:
             "filename": track["filename"],
             "path": track["path"],
             "url": track.get("url"),
+            "volume": volume,
         }
         with self._lock:
             self._items.append(item)
@@ -112,6 +121,27 @@ class QueueService:
                     updated += 1
             if self._now_playing and self._now_playing.get("trackId") == track_id:
                 self._now_playing["title"] = title
+                updated += 1
+        if updated:
+            self._notify()
+        return updated
+
+    def update_track_volume(self, track_id: str, volume: float) -> int:
+        """Update volume snapshots for matching queue/nowPlaying items; return count.
+        RU: Обновляет снимки volume у совпадающих элементов очереди/nowPlaying; возвращает число.
+        """
+        try:
+            value = float(volume)
+        except (TypeError, ValueError):
+            value = 1.0
+        updated = 0
+        with self._lock:
+            for item in self._items:
+                if item.get("trackId") == track_id:
+                    item["volume"] = value
+                    updated += 1
+            if self._now_playing and self._now_playing.get("trackId") == track_id:
+                self._now_playing["volume"] = value
                 updated += 1
         if updated:
             self._notify()
