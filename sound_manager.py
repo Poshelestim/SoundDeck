@@ -148,6 +148,12 @@ class SoundManager:
             volume = float(row["volume"])
         except (KeyError, IndexError, TypeError, ValueError):
             volume = DEFAULT_TRACK_VOLUME
+        # created_at may be missing on very old rows; expose ISO-ish string or None.
+        # RU: created_at может отсутствовать на очень старых строках; отдаём ISO-строку или None.
+        try:
+            created_at = row["created_at"]
+        except (KeyError, IndexError):
+            created_at = None
         return {
             "id": row["id"],
             "index": row["idx"],
@@ -159,15 +165,106 @@ class SoundManager:
             "title": row["nickname"],
             "url": f"/media/{row['filename']}",
             "path": str(self.upload_dir / row["filename"]),
+            "createdAt": created_at,
         }
 
-    def list_tracks(self) -> list[dict[str, Any]]:
-        """Return all tracks ordered by library index.
-        RU: Возвращает все треки, отсортированные по индексу библиотеки.
+    # Allowed sort keys for list_tracks / GET /api/tracks?sort=
+    # RU: Допустимые ключи сортировки для list_tracks / GET /api/tracks?sort=
+    SORT_INDEX = "index"
+    SORT_NAME = "name"
+    SORT_DATE = "date"
+    SORT_TAG = "tag"
+    ALLOWED_SORTS = frozenset({SORT_INDEX, SORT_NAME, SORT_DATE, SORT_TAG})
+
+    def list_all_tags(self) -> list[str]:
+        """Return unique tags across the library, sorted case-insensitively.
+        RU: Уникальные теги библиотеки, отсортированные без учёта регистра.
+
+        Reads raw tag JSON from SQLite (ignores list filter/sort) so the UI can
+        still show every chip while a tag filter is active.
+        RU: Читает сырой JSON тегов из SQLite (без list filter/sort), чтобы UI
+        показывал все чипы даже при активном фильтре тегов.
         """
+        seen: dict[str, str] = {}
+        with self._connect() as conn:
+            rows = conn.execute("SELECT tags FROM tracks").fetchall()
+        for row in rows:
+            try:
+                tags = json.loads(row["tags"] or "[]")
+            except (TypeError, json.JSONDecodeError):
+                tags = []
+            if not isinstance(tags, list):
+                continue
+            for tag in tags:
+                text = str(tag).strip()
+                key = text.casefold()
+                if key and key not in seen:
+                    seen[key] = text
+        return sorted(seen.values(), key=lambda t: t.casefold())
+
+    def list_tracks(
+        self,
+        *,
+        tags: list[str] | None = None,
+        sort: str = SORT_INDEX,
+    ) -> list[dict[str, Any]]:
+        """Return tracks, optionally filtered by tags and sorted.
+
+        Filter: OR — a track matches if it has any of the selected tags
+        (empty/missing tags → no filter). Sort: index (default), name, date
+        (newest first), tag (first tag A–Z, then name).
+
+        RU: Возвращает треки с опциональным фильтром по тегам и сортировкой.
+        Фильтр: ИЛИ — трек подходит, если есть любой из выбранных тегов
+        (пустые/нет тегов → без фильтра). Сортировка: index (по умолчанию),
+        name, date (сначала новые), tag (первый тег A–Z, затем имя).
+        """
+        sort_key = (sort or self.SORT_INDEX).strip().lower()
+        if sort_key not in self.ALLOWED_SORTS:
+            raise SoundManagerError(
+                f"Invalid sort. Allowed: {', '.join(sorted(self.ALLOWED_SORTS))}",
+                400,
+            )
+
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM tracks ORDER BY idx ASC").fetchall()
-        return [self._row_to_track(row) for row in rows]
+        tracks = [self._row_to_track(row) for row in rows]
+
+        wanted = [str(t).strip() for t in (tags or []) if str(t).strip()]
+        if wanted:
+            wanted_fold = {t.casefold() for t in wanted}
+
+            def _matches(track: dict[str, Any]) -> bool:
+                track_tags = {str(t).casefold() for t in (track.get("tags") or [])}
+                return bool(track_tags & wanted_fold)
+
+            tracks = [t for t in tracks if _matches(t)]
+
+        if sort_key == self.SORT_NAME:
+            tracks.sort(key=lambda t: (str(t.get("nickname") or "").casefold(), t.get("index") or 0))
+        elif sort_key == self.SORT_DATE:
+            # Newest first: non-empty createdAt DESC, then higher index; missing dates last.
+            # RU: Сначала новые: непустой createdAt DESC, затем больший index; без даты — в конец.
+            tracks.sort(
+                key=lambda t: (
+                    1 if t.get("createdAt") else 0,
+                    str(t.get("createdAt") or ""),
+                    t.get("index") or 0,
+                ),
+                reverse=True,
+            )
+        elif sort_key == self.SORT_TAG:
+            tracks.sort(
+                key=lambda t: (
+                    (t.get("tags") or [""])[0].casefold() if t.get("tags") else "\uffff",
+                    str(t.get("nickname") or "").casefold(),
+                    t.get("index") or 0,
+                )
+            )
+        else:
+            tracks.sort(key=lambda t: t.get("index") or 0)
+
+        return tracks
 
     def get_track(self, track_id: str) -> dict[str, Any] | None:
         """Fetch one track by id, or None if missing.

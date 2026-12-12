@@ -123,10 +123,50 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.get("/api/tracks")
     def api_list_tracks():
-        """List all library tracks as JSON.
-        RU: Возвращает список всех треков библиотеки в JSON.
+        """List library tracks as JSON; optional tag filter + sort query params.
+
+        Query:
+          - tags / tag: comma-separated or repeated; OR-match (any selected tag)
+          - sort: index | name | date | tag (default index)
+
+        Response also includes `availableTags` (unique tags in the full library)
+        so the UI can render filter chips even while a filter is active.
+
+        RU: Список треков библиотеки в JSON; опциональный фильтр тегов + сортировка.
+        Query:
+          - tags / tag: через запятую или повтором; ИЛИ (любой выбранный тег)
+          - sort: index | name | date | tag (по умолчанию index)
+        В ответе также `availableTags` (уникальные теги всей библиотеки),
+        чтобы UI рисовал чипы фильтра даже при активном фильтре.
         """
-        return jsonify({"ok": True, "tracks": sounds.list_tracks()})
+        raw_tags: list[str] = []
+        # Support ?tags=a,b and repeated ?tag=a&tag=b
+        # RU: Поддержка ?tags=a,b и повторов ?tag=a&tag=b
+        for key in ("tags", "tag"):
+            values = request.args.getlist(key)
+            for value in values:
+                raw_tags.extend(_parse_tags(value))
+        # De-dupe while preserving order for stable tests/UI.
+        # RU: Убираем дубли, сохраняя порядок для стабильных тестов/UI.
+        seen: set[str] = set()
+        filter_tags: list[str] = []
+        for tag in raw_tags:
+            fold = tag.casefold()
+            if fold not in seen:
+                seen.add(fold)
+                filter_tags.append(tag)
+
+        sort = (request.args.get("sort") or SoundManager.SORT_INDEX).strip().lower()
+        tracks = sounds.list_tracks(tags=filter_tags or None, sort=sort)
+        return jsonify(
+            {
+                "ok": True,
+                "tracks": tracks,
+                "availableTags": sounds.list_all_tags(),
+                "sort": sort,
+                "filterTags": filter_tags,
+            }
+        )
 
     @flask_app.post("/api/tracks")
     def api_add_track():
