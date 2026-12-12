@@ -77,15 +77,30 @@ def create_app(
     """
     global UPLOAD_DIR, BACKGROUNDS_DIR, DB_PATH, sounds, queue, bot, app
 
-    UPLOAD_DIR = Path(upload_dir) if upload_dir is not None else BASE_DIR / "uploads"
-    BACKGROUNDS_DIR = (
-        Path(backgrounds_dir) if backgrounds_dir is not None else BASE_DIR / "backgrounds"
+    # Explicit args win; else SOUNDDECK_* env (Docker data-dir mounts); else BASE_DIR.
+    # RU: Явные args важнее; иначе SOUNDDECK_* env (Docker data-dir); иначе BASE_DIR.
+    UPLOAD_DIR = Path(
+        upload_dir
+        if upload_dir is not None
+        else (os.getenv("SOUNDDECK_UPLOAD_DIR") or BASE_DIR / "uploads")
     )
-    DB_PATH = Path(db_path) if db_path is not None else BASE_DIR / "sounddeck.db"
+    BACKGROUNDS_DIR = Path(
+        backgrounds_dir
+        if backgrounds_dir is not None
+        else (os.getenv("SOUNDDECK_BACKGROUNDS_DIR") or BASE_DIR / "backgrounds")
+    )
+    DB_PATH = Path(
+        db_path
+        if db_path is not None
+        else (os.getenv("SOUNDDECK_DB_PATH") or BASE_DIR / "sounddeck.db")
+    )
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     # Backgrounds dir is optional; create so users have a place to drop images.
     # RU: Папка фонов необязательна; создаём, чтобы было куда класть картинки.
     BACKGROUNDS_DIR.mkdir(parents=True, exist_ok=True)
+    # Parent of the DB file (e.g. /data when DB is /data/sounddeck.db) — SOU-46.
+    # RU: Родитель файла БД (напр. /data при БД /data/sounddeck.db) — SOU-46.
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
     flask_app = Flask(__name__)
     flask_app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
@@ -657,11 +672,12 @@ def _register_routes(flask_app: Flask) -> None:
 
 
 def _startup() -> None:
-    """Prepare uploads/backgrounds dirs and start the Discord bot for __main__.
-    RU: Готовит каталоги uploads/backgrounds и запускает Discord-бота для __main__.
+    """Prepare uploads/backgrounds/DB parent dirs and start the Discord bot for __main__.
+    RU: Готовит каталоги uploads/backgrounds/родитель БД и запускает Discord-бота.
     """
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     BACKGROUNDS_DIR.mkdir(parents=True, exist_ok=True)
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     bot.start()
 
 

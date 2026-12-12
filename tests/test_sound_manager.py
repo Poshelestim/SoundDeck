@@ -278,3 +278,32 @@ def test_list_tracks_filter_sort_and_tags(sound_manager, wav_file_storage):
     # createdAt is exposed on track dicts.
     # RU: createdAt отдаётся в словаре трека.
     assert sound_manager.list_tracks()[0].get("createdAt") is not None
+
+
+def test_db_parent_dir_created_for_nested_path(tmp_path, wav_file_storage):
+    """SoundManager creates missing parent dirs for a nested SQLite path (SOU-46).
+    RU: SoundManager создаёт отсутствующие parent-каталоги для вложенного пути SQLite (SOU-46).
+    """
+    from sound_manager import SoundManager
+
+    nested = tmp_path / "data" / "nested" / "sounddeck.db"
+    assert not nested.parent.exists()
+    manager = SoundManager(upload_dir=tmp_path / "uploads", db_path=nested)
+    assert nested.parent.is_dir()
+    assert nested.is_file()
+    track = manager.add_track(wav_file_storage("nest.wav"), nickname="Nest")
+    assert manager.get_track(track["id"]) is not None
+
+
+def test_db_path_directory_raises_clear_error(tmp_path):
+    """If db_path is a directory (Docker missing-file mount), raise SoundManagerError.
+    RU: Если db_path — каталог (Docker mount отсутствующего файла) — SoundManagerError.
+    """
+    from sound_manager import SoundManager
+
+    bogus = tmp_path / "sounddeck.db"
+    bogus.mkdir()
+    with pytest.raises(SoundManagerError) as exc:
+        SoundManager(upload_dir=tmp_path / "uploads", db_path=bogus)
+    assert exc.value.status_code == 500
+    assert "directory" in exc.value.message.lower()

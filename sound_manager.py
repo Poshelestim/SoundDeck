@@ -61,17 +61,55 @@ class SoundManager:
     ) -> None:
         """Open (or create) the upload dir and SQLite schema.
         RU: Открывает (или создаёт) каталог загрузок и схему SQLite.
+
+        Creates ``upload_dir`` and the parent directory of ``db_path`` so Docker
+        volume mounts like ``/data/sounddeck.db`` work when ``/data`` is empty.
+        RU: Создаёт ``upload_dir`` и родительский каталог ``db_path``, чтобы
+        Docker volume вроде ``/data/sounddeck.db`` работал при пустом ``/data``.
         """
         self.upload_dir = Path(upload_dir)
         self.db_path = Path(db_path)
         self.upload_dir.mkdir(parents=True, exist_ok=True)
+        self._ensure_db_parent()
         self._init_db()
+
+    def _ensure_db_parent(self) -> None:
+        """Create the DB parent dir; fail clearly if ``db_path`` is a directory.
+        RU: Создаёт родительский каталог БД; ясно падает, если ``db_path`` — каталог.
+
+        Docker bind-mounts a missing host *file* as an empty *directory* at the
+        container path — SQLite then raises ``unable to open database file``.
+        RU: Docker монтирует отсутствующий host-*файл* как пустой *каталог* в
+        контейнере — тогда SQLite даёт ``unable to open database file``.
+        """
+        if self.db_path.exists() and self.db_path.is_dir():
+            raise SoundManagerError(
+                f"SQLite path is a directory (not a file): {self.db_path}. "
+                "If you bind-mounted a missing host file, Docker created a "
+                "directory there — touch the host file first, or mount a data "
+                "directory and set the DB file inside it.",
+                500,
+            )
+        parent = self.db_path.parent
+        if str(parent) not in ("", "."):
+            parent.mkdir(parents=True, exist_ok=True)
 
     def _connect(self) -> sqlite3.Connection:
         """Open a SQLite connection with Row factory.
         RU: Открывает соединение SQLite с фабрикой Row.
         """
-        conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        # Re-ensure parent in case the path was remounted after init (Docker).
+        # RU: Повторно гарантируем parent на случай remount после init (Docker).
+        self._ensure_db_parent()
+        try:
+            conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        except sqlite3.OperationalError as exc:
+            raise SoundManagerError(
+                f"Unable to open SQLite database at {self.db_path}: {exc}. "
+                "Ensure the parent directory exists and is writable, and that "
+                "the path is a file (not a bind-mounted directory).",
+                500,
+            ) from exc
         conn.row_factory = sqlite3.Row
         return conn
 
