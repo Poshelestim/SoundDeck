@@ -51,6 +51,9 @@ SETTING_BACKGROUND_ROTATE_SECONDS = "background_rotate_seconds"
 # RU: Автозаполнение пустой pending-очереди при простое (SOU-32); по умолчанию выкл.
 SETTING_AUTO_FILL_QUEUE = "auto_fill_queue"
 SETTING_AUTO_FILL_TAGS = "auto_fill_tags"
+# Global upload auto-loudness (SOU-55); not per-track / not per-upload form.
+# RU: Глобальная авторегулировка при загрузке (SOU-55); не per-track / не form на загрузке.
+SETTING_AUTO_LOUDNESS = "auto_loudness"
 # Default / clamp for UI background rotation interval (seconds).
 # RU: Значение по умолчанию / clamp интервала смены фонов UI (секунды).
 DEFAULT_BACKGROUND_ROTATE_SECONDS = 45
@@ -59,6 +62,9 @@ MAX_BACKGROUND_ROTATE_SECONDS = 600
 # Auto-fill defaults: disabled; empty tags = full library (same as random enqueue).
 # RU: Дефолты автозаполнения: выкл; пустые теги = вся библиотека (как random enqueue).
 DEFAULT_AUTO_FILL_QUEUE = False
+# Auto-loudness on upload defaults ON — meme/sfx packs vary wildly in level.
+# RU: Авторегулировка при загрузке по умолчанию ВКЛ — громкость мемов/sfx сильно гуляет.
+DEFAULT_AUTO_LOUDNESS = True
 
 
 def resolve_max_upload_bytes(raw: str | None = None) -> int:
@@ -717,9 +723,9 @@ class SoundManager:
         """Persist a clamped global loudness target (LUFS).
         RU: Сохраняет ограниченную глобальную цель громкости (LUFS).
 
-        New uploads with auto_loudness use this target immediately.
+        New uploads with global autoLoudness on use this target immediately.
         Existing tracks keep their volume until recompute_all_volumes() runs.
-        RU: Новые загрузки с auto_loudness сразу берут эту цель.
+        RU: Новые загрузки при включённом глобальном autoLoudness сразу берут эту цель.
         Существующие треки сохраняют volume, пока не вызовут recompute_all_volumes().
         """
         from loudness import clamp_target_lufs
@@ -896,12 +902,51 @@ class SoundManager:
         self.set_setting(SETTING_AUTO_FILL_TAGS, json.dumps(unique, ensure_ascii=False))
         return unique
 
-    def get_settings(self) -> dict[str, Any]:
-        """JSON-friendly app settings snapshot (LUFS + rotate + auto-fill + defaults).
-        RU: JSON-снимок настроек (LUFS + ротация + автозаполнение + defaults).
+    def get_auto_loudness(self) -> bool:
+        """Return whether new uploads auto-adjust volume to the LUFS target (default True).
+        RU: Включена ли авторегулировка volume новых загрузок под цель LUFS (по умолчанию True).
 
-        Exposed as GET /api/settings for upload checkbox, LUFS, rotator, and auto-fill UI.
-        RU: Отдаётся как GET /api/settings для checkbox загрузки, LUFS, ротатора и auto-fill UI.
+        Global setting (SOU-55) — not a per-track flag and not a per-upload form field.
+        Corrupt/missing settings rows fall back to DEFAULT_AUTO_LOUDNESS.
+        RU: Глобальная настройка (SOU-55) — не флаг трека и не поле формы загрузки.
+        Битые/пустые settings → DEFAULT_AUTO_LOUDNESS.
+        """
+        raw = self.get_setting(SETTING_AUTO_LOUDNESS)
+        if raw is None or str(raw).strip() == "":
+            return DEFAULT_AUTO_LOUDNESS
+        return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+    def set_auto_loudness(self, raw: Any) -> bool:
+        """Persist the global upload auto-loudness toggle (SOU-55).
+        RU: Сохраняет глобальный переключатель авторегулировки при загрузке (SOU-55).
+
+        Accepts bool or common truthy/falsey strings (1/true/yes/on vs 0/false/no/off).
+        RU: Принимает bool или обычные truthy/falsey строки.
+        """
+        if isinstance(raw, bool):
+            value = raw
+        elif raw is None:
+            value = DEFAULT_AUTO_LOUDNESS
+        else:
+            text = str(raw).strip().lower()
+            if text in {"1", "true", "yes", "on"}:
+                value = True
+            elif text in {"0", "false", "no", "off", ""}:
+                value = False
+            else:
+                raise SoundManagerError(
+                    "autoLoudness must be a boolean",
+                    400,
+                )
+        self.set_setting(SETTING_AUTO_LOUDNESS, "1" if value else "0")
+        return value
+
+    def get_settings(self) -> dict[str, Any]:
+        """JSON-friendly app settings snapshot (LUFS + rotate + auto-fill + autoLoudness + defaults).
+        RU: JSON-снимок настроек (LUFS + ротация + автозаполнение + autoLoudness + defaults).
+
+        Exposed as GET /api/settings for LUFS, rotator, auto-fill, and global auto-loudness UI.
+        RU: Отдаётся как GET /api/settings для LUFS, ротатора, auto-fill и глобальной авторегулировки.
         """
         from loudness import (
             DEFAULT_TARGET_LUFS,
@@ -914,6 +959,9 @@ class SoundManager:
             "backgroundRotateSeconds": self.get_background_rotate_seconds(),
             "autoFillQueue": self.get_auto_fill_queue(),
             "autoFillTags": self.get_auto_fill_tags(),
+            # Global (SOU-55): applies to every new upload; not per-track.
+            # RU: Глобально (SOU-55): для каждой новой загрузки; не per-track.
+            "autoLoudness": self.get_auto_loudness(),
             "defaults": {
                 "targetLufs": DEFAULT_TARGET_LUFS,
                 "minTargetLufs": MIN_TARGET_LUFS,
@@ -921,9 +969,7 @@ class SoundManager:
                 "backgroundRotateSeconds": DEFAULT_BACKGROUND_ROTATE_SECONDS,
                 "minBackgroundRotateSeconds": MIN_BACKGROUND_ROTATE_SECONDS,
                 "maxBackgroundRotateSeconds": MAX_BACKGROUND_ROTATE_SECONDS,
-                # Upload checkbox defaults ON — most meme/sfx packs vary wildly.
-                # RU: Чекбокс загрузки по умолчанию ВКЛ — громкость мемов/sfx сильно гуляет.
-                "autoLoudnessOnUpload": True,
+                "autoLoudness": DEFAULT_AUTO_LOUDNESS,
                 "autoFillQueue": DEFAULT_AUTO_FILL_QUEUE,
             },
         }
@@ -933,16 +979,14 @@ class SoundManager:
         file_storage,
         nickname: str | None = None,
         tags: list[str] | None = None,
-        *,
-        auto_loudness: bool = False,
     ) -> dict[str, Any]:
         """Validate, save, and register a new uploaded audio file.
         RU: Проверяет, сохраняет и регистрирует новый загруженный аудиофайл.
 
-        When auto_loudness is True, measure integrated LUFS and set volume so
-        playback gain matches the global target (file is not re-encoded).
-        RU: При auto_loudness=True измеряет LUFS и ставит volume под глобальную
-        цель (файл не перекодируется).
+        When the global ``autoLoudness`` setting is on, measure integrated LUFS and
+        set volume so playback gain matches the global target (file is not re-encoded).
+        RU: Если глобальный ``autoLoudness`` включён, измеряет LUFS и ставит volume
+        под глобальную цель (файл не перекодируется).
         """
         if file_storage is None or not getattr(file_storage, "filename", None):
             raise SoundManagerError("No file provided", 400)
@@ -1008,7 +1052,7 @@ class SoundManager:
         except Exception as exc:  # noqa: BLE001
             raise SoundManagerError(f"Failed to save file: {exc}", 500) from exc
 
-        if auto_loudness:
+        if self.get_auto_loudness():
             # Prefer writing volume over re-encoding; failures keep default 1.0.
             # RU: Предпочитаем писать volume вместо перекодирования; сбой → 1.0.
             from loudness import suggest_volume_for_file
@@ -1122,9 +1166,9 @@ class SoundManager:
         """Set per-track playback volume (clamped 0.0–2.0).
         RU: Задаёт громкость трека (ограничение 0.0–2.0).
 
-        Used by the UI slider and by upload auto_loudness after measurement.
+        Used by the UI slider and by global upload autoLoudness after measurement.
         Does not change audio bytes on disk — gain is applied at play time.
-        RU: Используется слайдером UI и auto_loudness после измерения.
+        RU: Используется слайдером UI и глобальным autoLoudness после измерения.
         Байты файла не меняет — gain применяется при воспроизведении.
         """
         clamped = self.clamp_volume(volume)

@@ -189,9 +189,9 @@ def suggest_volume_for_file(
     RU: Измеряет громкость файла и возвращает clamped track.volume, или None.
 
     Orchestrates measure_integrated_lufs → volume_for_lufs → SoundManager.clamp_volume.
-    Callers (upload auto_loudness) treat None as “keep default 1.0”.
+    Callers (global upload autoLoudness setting) treat None as “keep default 1.0”.
     RU: Связывает measure_integrated_lufs → volume_for_lufs → SoundManager.clamp_volume.
-    Вызывающие (upload auto_loudness) трактуют None как «оставить 1.0».
+    Вызывающие (глобальный autoLoudness при загрузке) трактуют None как «оставить 1.0».
     """
     measured = measure_integrated_lufs(path, ffmpeg_bin=ffmpeg_bin)
     if measured is None:

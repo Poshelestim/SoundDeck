@@ -254,20 +254,6 @@ def _parse_tags(raw) -> list[str]:
     raise SoundManagerError("tags must be a list or comma-separated string", 400)
 
 
-def _parse_bool(raw, default: bool = False) -> bool:
-    """Parse a form/JSON truthy flag (1/true/yes/on).
-    RU: Парсит truthy-флаг из form/JSON (1/true/yes/on).
-
-    Used for multipart autoLoudness on POST /api/tracks (unchecked → omitted → default).
-    RU: Для multipart autoLoudness на POST /api/tracks (снятый checkbox → нет поля → default).
-    """
-    if raw is None:
-        return default
-    if isinstance(raw, bool):
-        return raw
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
-
-
 # Optional GET /api/tracks pagination (SOU-23). Omit both → full list.
 # RU: Опциональная пагинация GET /api/tracks (SOU-23). Без обоих → полный список.
 DEFAULT_PAGE_LIMIT = 50
@@ -419,8 +405,8 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.post("/api/tracks")
     def api_add_track():
-        """Upload a new audio file (optional nickname/tags/autoLoudness).
-        RU: Загружает новый аудиофайл (никнейм/теги/autoLoudness необязательны).
+        """Upload a new audio file (optional nickname/tags).
+        RU: Загружает новый аудиофайл (никнейм/теги необязательны).
 
         Rejects with JSON 507 / ``insufficient_disk`` when uploads free space
         is under 1 GiB (SOU-22) — checked *before* reading/saving the multipart
@@ -431,12 +417,16 @@ def _register_routes(flask_app: Flask) -> None:
         чтобы почти полный том не рос дальше. Тот же порог и форма payload, что
         у GET /api/disk (``uploadAllowed`` / ``minFreeBytes``).
 
-        autoLoudness measures FFmpeg loudnorm input_i and sets track.volume to
-        the global target LUFS without re-encoding the file.
+        Loudness: when the global ``autoLoudness`` setting is on (GET/PATCH
+        /api/settings), measures FFmpeg loudnorm input_i and sets track.volume
+        to the global target LUFS without re-encoding. Per-upload form fields
+        are ignored (SOU-55 — setting is global, not per-track).
         Duplicate audio (same SHA-256 content hash) returns HTTP 409 JSON with
         ``code=duplicate_track`` and a RU ``error`` string for the UI toast.
-        RU: autoLoudness меряет FFmpeg loudnorm input_i и ставит track.volume под
-        глобальный target LUFS без перекодирования файла.
+        RU: Громкость: при включённом глобальном ``autoLoudness`` (GET/PATCH
+        /api/settings) меряет FFmpeg loudnorm input_i и ставит track.volume под
+        глобальный target LUFS без перекодирования. Поля формы на загрузке
+        игнорируются (SOU-55 — настройка глобальная, не per-track).
         Дубль аудио (тот же SHA-256 content-hash) → HTTP 409 JSON с
         ``code=duplicate_track`` и RU-строкой ``error`` для тоста UI.
         """
@@ -451,15 +441,10 @@ def _register_routes(flask_app: Flask) -> None:
         file = request.files.get("file")
         nickname = request.form.get("nickname")
         tags = _parse_tags(request.form.get("tags", ""))
-        auto_raw = request.form.get("autoLoudness")
-        if auto_raw is None:
-            auto_raw = request.form.get("auto_loudness")
-        auto_loudness = _parse_bool(auto_raw, default=False)
         track = sounds.add_track(
             file,
             nickname=nickname,
             tags=tags,
-            auto_loudness=auto_loudness,
         )
         return jsonify({"ok": True, "track": track}), 201
 
@@ -481,24 +466,28 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.get("/api/settings")
     def api_get_settings():
-        """Return global app settings (LUFS, background rotate, auto-fill).
-        RU: Возвращает глобальные настройки (LUFS, смена фонов, автозаполнение).
+        """Return global app settings (LUFS, rotate, auto-fill, autoLoudness).
+        RU: Возвращает глобальные настройки (LUFS, смена фонов, автозаполнение, autoLoudness).
         """
         return jsonify({"ok": True, "settings": sounds.get_settings()})
 
     @flask_app.patch("/api/settings")
     def api_patch_settings():
-        """Update settings: LUFS, background rotate, and/or auto-fill queue.
-        RU: Обновляет настройки: LUFS, смену фонов и/или автозаполнение очереди.
+        """Update settings: LUFS, rotate, auto-fill, and/or global autoLoudness.
+        RU: Обновляет настройки: LUFS, смену фонов, автозаполнение и/или autoLoudness.
 
         Changing the LUFS target alone does not recompute existing track volumes —
         use POST /api/settings/recompute-volumes for that.
         Auto-fill (``autoFillQueue`` / ``autoFillTags``) controls stall-time refill
         of an empty pending queue up to the queue max (see SOU-32).
+        ``autoLoudness`` / ``auto_loudness`` is global for new uploads (SOU-55);
+        it is not a per-track or per-upload form field.
         RU: Смена цели LUFS сама по себе не пересчитывает volume существующих треков —
         для этого POST /api/settings/recompute-volumes.
         Автозаполнение (``autoFillQueue`` / ``autoFillTags``) управляет дозаполнением
         пустой pending-очереди при простое до лимита очереди (SOU-32).
+        ``autoLoudness`` / ``auto_loudness`` глобален для новых загрузок (SOU-55);
+        это не флаг трека и не поле формы загрузки.
         """
         data = request.get_json(silent=True) or {}
         has_lufs = "targetLufs" in data or "target_lufs" in data
@@ -507,10 +496,17 @@ def _register_routes(flask_app: Flask) -> None:
         )
         has_auto_fill = "autoFillQueue" in data or "auto_fill_queue" in data
         has_auto_tags = "autoFillTags" in data or "auto_fill_tags" in data
-        if not has_lufs and not has_rotate and not has_auto_fill and not has_auto_tags:
+        has_auto_loudness = "autoLoudness" in data or "auto_loudness" in data
+        if (
+            not has_lufs
+            and not has_rotate
+            and not has_auto_fill
+            and not has_auto_tags
+            and not has_auto_loudness
+        ):
             return _error(
                 "targetLufs, backgroundRotateSeconds, autoFillQueue, "
-                "or autoFillTags is required",
+                "autoFillTags, or autoLoudness is required",
             )
         payload: dict = {"ok": True, "settings": None}
         if has_lufs:
@@ -530,6 +526,9 @@ def _register_routes(flask_app: Flask) -> None:
         if has_auto_tags:
             raw_tags = data.get("autoFillTags", data.get("auto_fill_tags"))
             payload["autoFillTags"] = sounds.set_auto_fill_tags(raw_tags)
+        if has_auto_loudness:
+            raw_loud = data.get("autoLoudness", data.get("auto_loudness"))
+            payload["autoLoudness"] = sounds.set_auto_loudness(raw_loud)
         # Enabling auto-fill (or changing its tags while on) must refill now — do not
         # wait for the next idle stall / queue notify (SOU-45).
         # RU: Включение auto-fill (или смена тегов при вкл) дозаполняет сейчас — не ждать
