@@ -1335,10 +1335,12 @@
     };
 
     /**
-     * POST /api/system/restart then poll until the server answers again (SOU-24).
-     * RU: POST /api/system/restart, затем poll, пока сервер снова ответит (SOU-24).
-     * Confirms that in-memory queue / nowPlaying will clear on relaunch.
-     * RU: Подтверждает, что очередь / nowPlaying в памяти сбросятся при relaunch.
+     * Poll until SoundDeck answers again after a process restart (SOU-24).
+     * Hits GET /api/discord/status (cheap readiness probe); returns true if ok
+     * within timeoutMs, else false. Used after POST /api/system/restart.
+     * RU: Poll, пока SoundDeck снова ответит после перезапуска процесса (SOU-24).
+     * Бьёт GET /api/discord/status (дешёвый readiness); true если ok за timeoutMs,
+     * иначе false. Вызывается после POST /api/system/restart.
      */
     async function waitForServerBack(timeoutMs = 45000, intervalMs = 500) {
       const start = Date.now();
@@ -1354,8 +1356,18 @@
       return false;
     }
 
+    /**
+     * Confirm + POST /api/system/restart, then wait/reload (SOU-24).
+     * Warns that in-memory queue and nowPlaying clear on relaunch.
+     * 403/503 surface as toasts via api(); success polls waitForServerBack.
+     * RU: Confirm + POST /api/system/restart, затем wait/reload (SOU-24).
+     * Предупреждает, что очередь и nowPlaying в памяти сбросятся при relaunch.
+     * 403/503 → toast через api(); успех — poll waitForServerBack.
+     */
     document.getElementById("btn-restart").onclick = async () => {
       const btn = document.getElementById("btn-restart");
+      // Explicit confirm: restart drops the live Discord session + RAM queue.
+      // RU: Явный confirm: restart рвёт живую Discord-сессию + очередь в RAM.
       if (
         !confirm(
           "Перезапустить бот и сервер?\n\nОчередь и «сейчас играет» в памяти будут очищены."
@@ -1372,6 +1384,8 @@
         toast(data.messageRu || data.message || "Перезапуск…");
         const back = await waitForServerBack();
         if (back) {
+          // Full reload picks up a fresh empty queue + Discord status.
+          // RU: Полный reload подхватывает пустую очередь + статус Discord.
           toast("Сервер снова онлайн — обновляю…");
           window.location.reload();
         } else {
@@ -1381,6 +1395,8 @@
           );
         }
       } catch (e) {
+        // e.g. restart_unavailable (no watchdog) or restart_forbidden.
+        // RU: напр. restart_unavailable (нет watchdog) или restart_forbidden.
         toast(e.message, true);
         btn.disabled = false;
       }
