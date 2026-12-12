@@ -108,6 +108,17 @@
     }
     .status-pill.ok { color: var(--ok); border-color: rgba(111, 191, 115, 0.4); }
     .status-pill.warn { color: var(--accent); border-color: rgba(232, 162, 58, 0.4); }
+    .status-pill.err { color: #ffb4b4; border-color: rgba(224, 90, 90, 0.45); }
+
+    /* Free-space line under the upload form (SOU-22).
+       RU: Строка свободного места под формой загрузки (SOU-22). */
+    .disk-free {
+      margin: 8px 0 0;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    .disk-free.warn { color: var(--accent); }
+    .disk-free.err { color: #ffb4b4; }
 
     .grid {
       display: grid;
@@ -402,8 +413,11 @@
           </div>
           <p class="hint" style="margin:0 0 8px;">При включении измеряет LUFS (FFmpeg) и ставит volume под глобальную цель — без перекодирования.</p>
           <div class="row">
-            <button class="primary" type="submit">Добавить</button>
+            <button id="btn-upload" class="primary" type="submit">Добавить</button>
           </div>
+          <!-- Free space for uploads volume; uploads blocked server-side if &lt; 1 GB (SOU-22).
+               RU: Свободное место тома uploads; сервер блокирует загрузку при &lt; 1 ГБ (SOU-22). -->
+          <p id="disk-free" class="disk-free" aria-live="polite">Свободно на диске: …</p>
         </form>
         <!-- Sort + filter by existing tags (GET /api/tracks?sort=&tag=).
              RU: Сортировка + фильтр по существующим тегам (GET /api/tracks?sort=&tag=). -->
@@ -1083,6 +1097,46 @@
       renderQueue(statusData);
     }
 
+    /**
+     * Format byte counts as GiB with one decimal for the disk-free label.
+     * RU: Форматирует байты как ГиБ с одним знаком для подписи свободного места.
+     */
+    function formatGiB(bytes) {
+      const n = Number(bytes);
+      if (!Number.isFinite(n) || n < 0) return "—";
+      return (n / (1024 ** 3)).toFixed(1);
+    }
+
+    /**
+     * Render uploads-volume free space from GET /api/disk (SOU-22).
+     * Disables the upload button when free &lt; 1 GiB (server still enforces).
+     * RU: Рисует свободное место тома uploads из GET /api/disk (SOU-22).
+     * Отключает кнопку загрузки при &lt; 1 ГиБ (сервер всё равно проверяет).
+     */
+    function renderDisk(disk) {
+      const el = document.getElementById("disk-free");
+      const btn = document.getElementById("btn-upload");
+      if (!el || !disk) return;
+      const free = formatGiB(disk.freeBytes);
+      const total = formatGiB(disk.totalBytes);
+      const allowed = disk.uploadAllowed !== false;
+      el.textContent = allowed
+        ? `Свободно на диске: ${free} ГБ из ${total} ГБ`
+        : `Мало места: ${free} ГБ свободно (нужно ≥ 1 ГБ) — загрузка недоступна`;
+      el.classList.toggle("warn", !allowed);
+      el.classList.toggle("err", !allowed);
+      if (btn) btn.disabled = !allowed;
+    }
+
+    /**
+     * Fetch uploads-volume disk usage and update the upload panel.
+     * RU: Загружает место на томе uploads и обновляет панель загрузки.
+     */
+    async function refreshDisk() {
+      const data = await api("/api/disk");
+      renderDisk(data.disk);
+    }
+
     document.getElementById("upload-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
@@ -1096,8 +1150,16 @@
         e.target.reset();
         if (autoLoudness) autoLoudness.checked = keepAuto;
         await refreshTracks();
+        // Refresh free-space after a successful save (SOU-22).
+        // RU: Обновляем свободное место после успешного сохранения (SOU-22).
+        await refreshDisk().catch(() => {});
         toast("Трек добавлен");
-      } catch (err) { toast(err.message, true); }
+      } catch (err) {
+        toast(err.message, true);
+        // Re-check disk after a rejected upload (e.g. insufficient_disk).
+        // RU: Перепроверяем диск после отказа (например insufficient_disk).
+        await refreshDisk().catch(() => {});
+      }
     });
 
     // Save global loudness target; existing volumes stay until «Пересчитать все».
@@ -1325,6 +1387,9 @@
       // Settings first so bgRotateMs is ready before the rotator starts.
       // RU: Сначала settings, чтобы bgRotateMs был готов до старта ротатора.
       await refreshSettings();
+      // Show uploads free space early so the upload button can disable if low (SOU-22).
+      // RU: Рано показываем свободное место uploads, чтобы отключить кнопку при нехватке (SOU-22).
+      await refreshDisk().catch(() => {});
       await initBackgrounds();
       await refreshTracks();
       await refreshQueue();
