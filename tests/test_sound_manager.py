@@ -234,27 +234,35 @@ def test_reject_unsupported_extension(sound_manager, wav_file_storage):
 
 
 def test_resolve_max_upload_bytes_default_and_env(monkeypatch):
-    """SOUNDDECK_MAX_UPLOAD_BYTES parses bytes; empty/invalid/≤0 → 50 MiB default.
-    RU: SOUNDDECK_MAX_UPLOAD_BYTES парсит байты; пусто/мусор/≤0 → default 50 МиБ.
+    """SOUNDDECK_MAX_UPLOAD_BYTES: bytes, -1 unlimited, empty/invalid/0 → default.
+    RU: SOUNDDECK_MAX_UPLOAD_BYTES: байты, -1 unlimited, пусто/мусор/0 → default.
     """
     from sound_manager import (
         DEFAULT_MAX_UPLOAD_BYTES,
         ENV_MAX_UPLOAD_BYTES,
+        UNLIMITED_MAX_UPLOAD_BYTES,
         format_max_upload_error,
+        is_upload_unlimited,
         resolve_max_upload_bytes,
     )
 
     assert DEFAULT_MAX_UPLOAD_BYTES == 50 * 1024 * 1024
+    assert UNLIMITED_MAX_UPLOAD_BYTES == -1
     monkeypatch.delenv(ENV_MAX_UPLOAD_BYTES, raising=False)
     assert resolve_max_upload_bytes() == DEFAULT_MAX_UPLOAD_BYTES
     assert resolve_max_upload_bytes("") == DEFAULT_MAX_UPLOAD_BYTES
     assert resolve_max_upload_bytes("   ") == DEFAULT_MAX_UPLOAD_BYTES
     assert resolve_max_upload_bytes("not-a-number") == DEFAULT_MAX_UPLOAD_BYTES
     assert resolve_max_upload_bytes("0") == DEFAULT_MAX_UPLOAD_BYTES
-    assert resolve_max_upload_bytes("-1") == DEFAULT_MAX_UPLOAD_BYTES
+    assert resolve_max_upload_bytes("-2") == DEFAULT_MAX_UPLOAD_BYTES
+    assert resolve_max_upload_bytes("-1") == UNLIMITED_MAX_UPLOAD_BYTES
+    assert is_upload_unlimited(UNLIMITED_MAX_UPLOAD_BYTES)
+    assert not is_upload_unlimited(DEFAULT_MAX_UPLOAD_BYTES)
     assert resolve_max_upload_bytes("10485760") == 10 * 1024 * 1024
     monkeypatch.setenv(ENV_MAX_UPLOAD_BYTES, "2097152")
     assert resolve_max_upload_bytes() == 2 * 1024 * 1024
+    monkeypatch.setenv(ENV_MAX_UPLOAD_BYTES, "-1")
+    assert resolve_max_upload_bytes() == UNLIMITED_MAX_UPLOAD_BYTES
     assert "2 MB" in format_max_upload_error(2 * 1024 * 1024)
     assert "50 MB" in format_max_upload_error(DEFAULT_MAX_UPLOAD_BYTES)
 
@@ -290,12 +298,31 @@ def test_add_track_rejects_oversize(tmp_library, wav_file_storage):
     assert manager.list_tracks() == []
 
 
+def test_add_track_unlimited_skips_size_check(tmp_library, wav_file_storage):
+    """max_upload_bytes=-1 skips the SoundManager size gate (still hashes/saves).
+    RU: max_upload_bytes=-1 пропускает size-gate SoundManager (hash/save как обычно).
+    """
+    from sound_manager import UNLIMITED_MAX_UPLOAD_BYTES, SoundManager
+
+    upload_dir, db_path, _bg = tmp_library
+    manager = SoundManager(
+        upload_dir=upload_dir,
+        db_path=db_path,
+        max_upload_bytes=UNLIMITED_MAX_UPLOAD_BYTES,
+    )
+    # Would fail under a tiny positive cap; unlimited must accept.
+    # RU: Под крошечным положительным лимитом упало бы; unlimited должен принять.
+    track = manager.add_track(wav_file_storage("free.wav"), nickname="Free")
+    assert track["id"]
+    assert len(manager.list_tracks()) == 1
+
+
 def test_create_app_honors_max_upload_env(tmp_library, monkeypatch):
     """create_app wires SOUNDDECK_MAX_UPLOAD_BYTES into Flask + SoundManager.
     RU: create_app прокидывает SOUNDDECK_MAX_UPLOAD_BYTES в Flask + SoundManager.
     """
     import app as app_module
-    from sound_manager import ENV_MAX_UPLOAD_BYTES
+    from sound_manager import ENV_MAX_UPLOAD_BYTES, UNLIMITED_MAX_UPLOAD_BYTES
 
     upload_dir, db_path, backgrounds_dir = tmp_library
     monkeypatch.setenv(ENV_MAX_UPLOAD_BYTES, "3145728")
@@ -307,6 +334,16 @@ def test_create_app_honors_max_upload_env(tmp_library, monkeypatch):
     )
     assert flask_app.config["MAX_CONTENT_LENGTH"] == 3 * 1024 * 1024
     assert app_module.sounds.max_upload_bytes == 3 * 1024 * 1024
+
+    monkeypatch.setenv(ENV_MAX_UPLOAD_BYTES, "-1")
+    unlimited_app = app_module.create_app(
+        upload_dir=upload_dir,
+        db_path=db_path,
+        backgrounds_dir=backgrounds_dir,
+        start_bot=False,
+    )
+    assert unlimited_app.config["MAX_CONTENT_LENGTH"] is None
+    assert app_module.sounds.max_upload_bytes == UNLIMITED_MAX_UPLOAD_BYTES
 
 
 def test_add_track_rejects_duplicate_content_hash(sound_manager, wav_file_storage):

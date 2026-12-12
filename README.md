@@ -390,7 +390,7 @@ Operator-facing caps enforced in code (not every constant — the ones that chan
 
 | Limit / Лимит | Default | Notes |
 |---------------|---------|--------|
-| Max upload / request body | **50 MiB** | `SOUNDDECK_MAX_UPLOAD_BYTES` (bytes; default `52428800`). Sets Flask `MAX_CONTENT_LENGTH` + SoundManager check. Empty/invalid/≤0 → default. |
+| Max upload / request body | **50 MiB** | `SOUNDDECK_MAX_UPLOAD_BYTES` (bytes; default `52428800`). Sets Flask `MAX_CONTENT_LENGTH` + SoundManager check. `-1` = unlimited. Empty/invalid/`0`/other negatives → default. |
 | Audio formats | `.mp3` `.wav` `.flac` `.m4a` | Allow-list only (`ALLOWED_EXTENSIONS`) |
 | Free disk before upload | **≥ 1 GiB** free on uploads volume | POST `/api/tracks` → `507` `insufficient_disk` |
 | Duplicate audio | SHA-256 `content_hash` | Same bytes → `409` `duplicate_track` (no second copy) |
@@ -399,10 +399,13 @@ Operator-facing caps enforced in code (not every constant — the ones that chan
 | Target LUFS | **−16** default; clamp **−50…0** | `GET`·`PATCH /api/settings` (`targetLufs`) |
 | Auto-fill queue | **off** | Settings toggle; fills pending up to queue max |
 
-Example override (10 MiB):
+Examples:
 
 ```bash
+# 10 MiB cap
 SOUNDDECK_MAX_UPLOAD_BYTES=10485760 python app.py
+# Unlimited (no Flask body / SoundManager size check)
+SOUNDDECK_MAX_UPLOAD_BYTES=-1 python app.py
 ```
 
 ## v1 notes
