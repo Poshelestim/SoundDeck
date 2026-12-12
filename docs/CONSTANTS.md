@@ -1,0 +1,75 @@
+# SoundDeck constants / Константы
+
+Upload-related knobs operators and API clients hit most often. Symbol names match code; env names match `.env` / Compose.
+
+Рычаги загрузки, с которыми чаще всего сталкиваются операторы и клиенты API. Имена символов = код; env = `.env` / Compose.
+
+See also: [Hard limits](../README.md#hard-limits--жёсткие-лимиты) · [API Upload limits](API.md#upload-limits-sou-53) · [HANDOFF](HANDOFF.md).
+
+---
+
+## `SOUNDDECK_MAX_UPLOAD_BYTES`
+
+| | |
+|--|--|
+| **Kind** | Env var (`ENV_MAX_UPLOAD_BYTES` in code) |
+| **Default** | `-1` (unlimited) |
+| **Defined** | Parsed in `sound_manager.resolve_max_upload_bytes()`; wired in `app.create_app()` into Flask `MAX_CONTENT_LENGTH` **and** `SoundManager(max_upload_bytes=…)` |
+| **Override** | Set env `SOUNDDECK_MAX_UPLOAD_BYTES` before process start (`.env`, Compose, shell). Restart required. |
+
+**Parse rules / Правила:** positive integer → byte cap; missing / empty / `-1` → unlimited; `0` / other negatives / non-integer → default unlimited (warning logged).
+
+**Behavior / Поведение:**
+
+- Unlimited → Flask `MAX_CONTENT_LENGTH=None`; SoundManager skips the size gate.
+- Cap set → Flask rejects oversized request bodies with **413** (`RequestEntityTooLarge`); if the body still reaches `SoundManager.add_track` and the stream is seekable, oversize → **400** with `format_max_upload_error(…)`.
+- Module alias `MAX_UPLOAD_BYTES` is the documented default (`-1`), not the live env-resolved value. Example optional cap constant: `EXAMPLE_MAX_UPLOAD_BYTES` = 50 MiB (`52428800`).
+
+```bash
+SOUNDDECK_MAX_UPLOAD_BYTES=52428800   # 50 MiB cap
+SOUNDDECK_MAX_UPLOAD_BYTES=-1         # explicit unlimited (same as unset)
+```
+
+---
+
+## `MIN_UPLOAD_FREE_BYTES`
+
+| | |
+|--|--|
+| **Kind** | Module constant (not env-tunable) |
+| **Default** | `1 * 1024 ** 3` (**1 GiB**) |
+| **Defined** | `app.py` |
+| **Override** | None at runtime — change code / rebuild |
+
+**Behavior / Поведение:**
+
+- Before `POST /api/tracks` writes, `app` measures `shutil.disk_usage` on the uploads volume (`SOUNDDECK_UPLOAD_DIR` / `data/uploads`).
+- `free < MIN_UPLOAD_FREE_BYTES` → **507** `insufficient_disk` (+ `disk` snapshot; RU toast via `INSUFFICIENT_DISK_ERROR_RU`).
+- Same threshold exposed on `GET /api/disk` as `minFreeBytes` / `uploadAllowed`.
+
+---
+
+## `ALLOWED_EXTENSIONS`
+
+| | |
+|--|--|
+| **Kind** | Module constant (frozenset-like `set`) |
+| **Default** | `{".mp3", ".wav", ".flac", ".m4a"}` |
+| **Defined** | `sound_manager.py` |
+| **Override** | None at runtime — change code / rebuild |
+
+**Behavior / Поведение:**
+
+- Case-insensitive suffix check on upload (`Path(…).suffix.lower()`).
+- Disallowed extension → **400** (`Unsupported format. Allowed: …`).
+- Also filters which files under `uploads/` are treated as library audio (orphan cleanup / listing).
+
+---
+
+## Quick map / Краткая карта
+
+| Symbol / env | Default | Where | Runtime override | Typical HTTP |
+|--------------|---------|-------|------------------|--------------|
+| `SOUNDDECK_MAX_UPLOAD_BYTES` | `-1` unlimited | `sound_manager.py` + `app.py` | Env | **413** (Flask) / **400** (SoundManager) |
+| `MIN_UPLOAD_FREE_BYTES` | 1 GiB | `app.py` | — | **507** `insufficient_disk` |
+| `ALLOWED_EXTENSIONS` | `.mp3` `.wav` `.flac` `.m4a` | `sound_manager.py` | — | **400** |

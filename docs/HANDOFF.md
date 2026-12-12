@@ -51,6 +51,7 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 |------|------|
 | `app.py` | Flask app, JSON API, delete/rename/queue/discord/volume/settings/random/filter routes |
 | `docs/API.md` | REST API reference (pagination, suggest-tags, disk, restart, self-deaf, duplicate, upload limits, global autoLoudness, multi-select batch) |
+| `docs/CONSTANTS.md` | Upload constants reference: `SOUNDDECK_MAX_UPLOAD_BYTES`, `MIN_UPLOAD_FREE_BYTES`, `ALLOWED_EXTENSIONS` |
 | `sound_manager.py` | SQLite tracks, upload/rename/tags/volume, tag filter + sort, loudness recompute hooks, unlink-before-commit delete |
 | `queue_service.py` | In-memory queue + nowPlaying; title/volume updates; progress fields; idle notify coalesce for pump |
 | `bot.py` | DiscordBotService: join/play/skip/stop, auto-leave empty VC, volume via PCM transform, duration probe at play, `_schedule_pump` coalesce, `release_current_for_delete`, `_ensure_opus`, FFmpeg `-nostdin`/`-vn` |
@@ -84,10 +85,10 @@ Store (не в git): plan, preferences, test inventory, handoff source in Cursor
 - **Data folder layout (SOU-47):** local defaults `data/sounddeck.db`, `data/uploads/`, `data/backgrounds/` (align with Docker `./data`); keep `SOUNDDECK_*` overrides; `scripts/migrate_to_data_dir.py` for old root paths.
 - **uv layout + minimal image (`uv-migration`):** `pyproject.toml` + `uv.lock` replace `requirements.txt`/`pytest.ini`; Dockerfile builder `uv:python3.14-alpine` + runtime `python:3.14-alpine` with apk ffmpeg/opus/libsodium (image ~200–260 MB vs 880 MB); entrypoint write/db-dir guards; `tests/` excluded from image.
 - **Duplicate upload hash (SOU-51):** SHA-256 `content_hash`; identical bytes → `409` `duplicate_track`.
-- **Hard limits docs + upload env (SOU-53):** README table; `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited; positive = byte cap) for Flask + SoundManager.
+- **Hard limits docs + upload env (SOU-53):** README table; `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited; positive = byte cap) for Flask + SoundManager; symbol reference [`docs/CONSTANTS.md`](CONSTANTS.md).
 - **Local Discord setup (SOU-2):** Developer Portal bot created; token in local `.env` (not committed); FFmpeg installed; bot online.
 
-**Hard limits (see README):** upload default **unlimited** (`-1`; optional positive cap e.g. 50 MiB); formats `.mp3/.wav/.flac/.m4a`; disk guard **1 GiB** free; queue pending **15**; volume **0–200%**; LUFS default **−16** (−50…0); duplicate SHA-256; auto-fill **off**.
+**Hard limits (see README):** upload default **unlimited** (`-1`; optional positive cap e.g. 50 MiB); formats `.mp3/.wav/.flac/.m4a`; disk guard **1 GiB** free; queue pending **15**; volume **0–200%**; LUFS default **−16** (−50…0); duplicate SHA-256; auto-fill **off**. Constants detail: [`docs/CONSTANTS.md`](CONSTANTS.md).
 
 **REST API:** [`docs/API.md`](API.md) — tracks pagination (`page`/`limit`), `GET /api/tracks/suggest-tags`, `GET /api/disk`, `POST /api/system/restart`, `POST /api/discord/self-deaf`, upload duplicate/limits, global `autoLoudness`, multi-select `POST /api/queue/batch` + `POST /api/tracks/bulk-tags`.
 

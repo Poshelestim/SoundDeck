@@ -393,9 +393,9 @@ Highlights / кратко:
 
 ## Hard limits / Жёсткие лимиты
 
-Operator-facing caps enforced in code (not every constant — the ones that change day-to-day use). Full API detail: [`docs/API.md`](docs/API.md).
+Operator-facing caps enforced in code (not every constant — the ones that change day-to-day use). Symbol/env detail: [`docs/CONSTANTS.md`](docs/CONSTANTS.md). Full API detail: [`docs/API.md`](docs/API.md).
 
-Операторские потолки в коде (не каждая константа — то, что влияет на повседневное использование). Детали API: [`docs/API.md`](docs/API.md).
+Операторские потолки в коде (не каждая константа — то, что влияет на повседневное использование). Символы/env: [`docs/CONSTANTS.md`](docs/CONSTANTS.md). Детали API: [`docs/API.md`](docs/API.md).
 
 | Limit / Лимит | Default | Notes |
 |---------------|---------|--------|
