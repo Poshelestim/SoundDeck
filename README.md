@@ -238,7 +238,9 @@ Single process (Flask + Discord). Prefer watchdog relaunch over in-process resta
 | UI **Перезапуск** | Confirms, calls the API, polls until the server is back |
 | Docker Compose | Sets `SOUNDDECK_WATCHDOG=1` + `restart: unless-stopped` |
 
-**Cleared on restart / Сбрасывается при restart:** in-memory queue and nowPlaying. SQLite library + uploads survive.
+**Cleared on restart / Сбрасывается при restart:** in-memory queue and nowPlaying. SQLite library + registered uploads survive. On start, `SoundManager` deletes orphan audio in `uploads/` with no DB row (e.g. hard-kill mid-upload).
+
+**При старте:** сиротские аудиофайлы в `uploads/` без строки в БД удаляются (после hard-kill mid-upload).
 
 **Safe failure modes / Безопасные отказы:**
 

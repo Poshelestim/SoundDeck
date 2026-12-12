@@ -5,10 +5,13 @@ RU: Библиотека звуков: метаданные в SQLite + ауди
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import uuid
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger("sounddeck.sounds")
 
 ALLOWED_EXTENSIONS = {".mp3", ".wav", ".flac", ".m4a"}
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -64,14 +67,66 @@ class SoundManager:
 
         Creates ``upload_dir`` and the parent directory of ``db_path`` so Docker
         volume mounts like ``/data/sounddeck.db`` work when ``/data`` is empty.
+        On open, removes orphan audio files in ``upload_dir`` with no DB row
+        (e.g. left by a hard kill mid-upload during restart — SOU-24).
         RU: Создаёт ``upload_dir`` и родительский каталог ``db_path``, чтобы
         Docker volume вроде ``/data/sounddeck.db`` работал при пустом ``/data``.
+        При открытии удаляет сиротские аудиофайлы в ``upload_dir`` без строки БД
+        (напр. после hard kill mid-upload при restart — SOU-24).
         """
         self.upload_dir = Path(upload_dir)
         self.db_path = Path(db_path)
         self.upload_dir.mkdir(parents=True, exist_ok=True)
         self._ensure_db_parent()
         self._init_db()
+        # Scrub orphans after schema is ready so SELECT filenames is valid.
+        # RU: Чистим сирот после готовности схемы, чтобы SELECT filenames был валиден.
+        self.cleanup_orphan_uploads()
+
+    def cleanup_orphan_uploads(self) -> list[str]:
+        """Delete ``upload_dir`` audio files that have no ``tracks.filename`` row.
+        RU: Удаляет аудиофайлы в ``upload_dir``, для которых нет строки ``tracks.filename``.
+
+        Only considers ``ALLOWED_EXTENSIONS`` (``.mp3`` / ``.wav`` / ``.flac`` / ``.m4a``);
+        directories, non-audio junk (e.g. ``.gitkeep``, ``README``), and files still
+        referenced by SQLite are left alone. Safe to call repeatedly (idempotent).
+        Typical cause: ``os._exit`` during ``add_track`` after ``save`` but before
+        the INSERT commits — restart then opens SoundManager and scrubs the orphan.
+        Returns the list of deleted basenames (empty when nothing to do).
+        RU: Только ``ALLOWED_EXTENSIONS`` (``.mp3`` / ``.wav`` / ``.flac`` / ``.m4a``);
+        каталоги, не-аудио (напр. ``.gitkeep``, ``README``) и файлы со строкой в
+        SQLite не трогаем. Можно вызывать повторно (идемпотентно). Типичная причина:
+        ``os._exit`` во время ``add_track`` после ``save``, но до commit INSERT —
+        при старте SoundManager подчищает сироту. Возвращает список удалённых
+        имён (пустой, если нечего делать).
+        """
+        if not self.upload_dir.is_dir():
+            return []
+        with self._connect() as conn:
+            rows = conn.execute("SELECT filename FROM tracks").fetchall()
+        known = {str(row["filename"]) for row in rows}
+        deleted: list[str] = []
+        for path in self.upload_dir.iterdir():
+            if not path.is_file():
+                continue
+            if path.suffix.lower() not in ALLOWED_EXTENSIONS:
+                continue
+            if path.name in known:
+                continue
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                # Best-effort: log and continue so startup is not blocked.
+                # RU: Best-effort: логируем и идём дальше, чтобы старт не блокировался.
+                logger.warning(
+                    "orphan upload cleanup: could not delete %s: %s",
+                    path,
+                    exc,
+                )
+                continue
+            deleted.append(path.name)
+            logger.info("orphan upload cleanup: deleted %s", path.name)
+        return deleted
 
     def _ensure_db_parent(self) -> None:
         """Create the DB parent dir; fail clearly if ``db_path`` is a directory.

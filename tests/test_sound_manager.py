@@ -307,3 +307,62 @@ def test_db_path_directory_raises_clear_error(tmp_path):
         SoundManager(upload_dir=tmp_path / "uploads", db_path=bogus)
     assert exc.value.status_code == 500
     assert "directory" in exc.value.message.lower()
+
+
+def test_cleanup_orphan_uploads_deletes_unreferenced_audio(
+    sound_manager, wav_file_storage, tmp_library
+):
+    """cleanup_orphan_uploads removes audio files with no tracks.filename row.
+    RU: cleanup_orphan_uploads удаляет аудиофайлы без строки tracks.filename.
+
+    Keeps files still referenced by SQLite; skips non-audio junk.
+    RU: Сохраняет файлы со строкой в SQLite; не-аудио не трогает.
+    """
+    upload_dir, _db_path, _bg = tmp_library
+    track = sound_manager.add_track(wav_file_storage("keep.wav"), nickname="Keep")
+    kept = Path(track["path"])
+    assert kept.exists()
+
+    orphan = upload_dir / "deadbeefcafebabe0123456789abcdef.wav"
+    orphan.write_bytes(b"RIFF orphan")
+    junk = upload_dir / "notes.txt"
+    junk.write_text("leave me", encoding="utf-8")
+    nested = upload_dir / "subdir"
+    nested.mkdir()
+    (nested / "nested.wav").write_bytes(b"nope")
+
+    deleted = sound_manager.cleanup_orphan_uploads()
+    assert orphan.name in deleted
+    assert not orphan.exists()
+    assert kept.exists()
+    assert junk.exists()
+    assert (nested / "nested.wav").exists()
+    # Idempotent second pass.
+    # RU: Повторный проход идемпотентен.
+    assert sound_manager.cleanup_orphan_uploads() == []
+
+
+def test_sound_manager_init_scrubs_orphan_uploads(tmp_path, wav_file_storage):
+    """SoundManager.__init__ deletes orphan audio left from a prior crash (SOU-24).
+    RU: SoundManager.__init__ удаляет сиротское аудио после прошлого crash (SOU-24).
+
+    Simulates hard-kill mid-upload: file on disk, no DB row, then reopen.
+    RU: Симулирует hard-kill mid-upload: файл на диске, нет строки БД, затем reopen.
+    """
+    from sound_manager import SoundManager
+
+    upload_dir = tmp_path / "uploads"
+    db_path = tmp_path / "sounddeck.db"
+    upload_dir.mkdir()
+    first = SoundManager(upload_dir=upload_dir, db_path=db_path)
+    track = first.add_track(wav_file_storage("real.wav"), nickname="Real")
+    orphan = upload_dir / "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.mp3"
+    orphan.write_bytes(b"ID3 orphan")
+    assert orphan.exists()
+
+    # Re-open like process restart / create_app — must scrub the orphan.
+    # RU: Повторный open как restart процесса / create_app — должен счистить сироту.
+    second = SoundManager(upload_dir=upload_dir, db_path=db_path)
+    assert not orphan.exists()
+    assert Path(track["path"]).exists()
+    assert second.get_track(track["id"]) is not None
