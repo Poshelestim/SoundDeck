@@ -36,6 +36,7 @@ BACKGROUND_MIME_TYPES = {
     ".jpeg": "image/jpeg",
     ".png": "image/png",
     ".webp": "image/webp",
+    ".gif": "image/gif",
 }
 BACKGROUND_EXTENSIONS = frozenset(BACKGROUND_MIME_TYPES)
 sounds: SoundManager
@@ -374,9 +375,9 @@ def _register_routes(flask_app: Flask) -> None:
         RU: Список пользовательских фонов для вращающегося слоя UI.
 
         Empty / missing folder → `{ok:true, backgrounds:[]}`.
-        Allowed: `.jpg`/`.jpeg`/`.png`/`.webp`.
+        Allowed: `.jpg`/`.jpeg`/`.png`/`.webp`/`.gif`.
         RU: Пустая/отсутствующая папка → `{ok:true, backgrounds:[]}`.
-        Разрешено: `.jpg`/`.jpeg`/`.png`/`.webp`.
+        Разрешено: `.jpg`/`.jpeg`/`.png`/`.webp`/`.gif`.
         """
         names = list_background_files(BACKGROUNDS_DIR)
         return jsonify(
@@ -401,7 +402,10 @@ def _register_routes(flask_app: Flask) -> None:
         suffix = Path(filename).suffix.lower()
         mime = BACKGROUND_MIME_TYPES.get(suffix)
         if mime is None:
-            return _error("Only .jpg / .jpeg / .png / .webp backgrounds are served", 404)
+            return _error(
+                "Only .jpg / .jpeg / .png / .webp / .gif backgrounds are served",
+                404,
+            )
         return send_from_directory(BACKGROUNDS_DIR, filename, mimetype=mime)
 
     @flask_app.get("/api/queue")

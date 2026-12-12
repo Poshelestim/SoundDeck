@@ -1,5 +1,5 @@
-"""Tests for rotating backgrounds list/serve API (jpg/png/webp).
-RU: Тесты API списка/отдачи вращающихся фонов (jpg/png/webp).
+"""Tests for rotating backgrounds list/serve API (jpg/png/webp/gif).
+RU: Тесты API списка/отдачи вращающихся фонов (jpg/png/webp/gif).
 """
 
 from __future__ import annotations
@@ -80,16 +80,16 @@ def test_list_backgrounds_missing_dir(tmp_path):
     assert res.get_json()["backgrounds"] == []
 
 
-def test_list_and_serve_jpg_png_webp(flask_client, tmp_library):
-    """List/serve .jpg/.jpeg/.png/.webp; ignore gif/txt; correct MIME + bytes.
-    RU: Список/отдача .jpg/.jpeg/.png/.webp; gif/txt игнор; верный MIME + байты.
+def test_list_and_serve_jpg_png_webp_gif(flask_client, tmp_library):
+    """List/serve .jpg/.jpeg/.png/.webp/.gif; ignore txt; correct MIME + bytes.
+    RU: Список/отдача .jpg/.jpeg/.png/.webp/.gif; txt игнор; верный MIME + байты.
     """
     _upload_dir, _db_path, backgrounds_dir = tmp_library
     (backgrounds_dir / "zeta.jpg").write_bytes(_MIN_JPEG)
     (backgrounds_dir / "Alpha.JPEG").write_bytes(_MIN_JPEG)
     (backgrounds_dir / "banner.png").write_bytes(_MIN_PNG)
     (backgrounds_dir / "art.WEBP").write_bytes(_MIN_WEBP)
-    (backgrounds_dir / "skip.gif").write_bytes(_MIN_GIF)
+    (backgrounds_dir / "loop.GIF").write_bytes(_MIN_GIF)
     (backgrounds_dir / "notes.txt").write_text("not an image", encoding="utf-8")
     (backgrounds_dir / "nested").mkdir()
     (backgrounds_dir / "nested" / "deep.jpg").write_bytes(_MIN_JPEG)
@@ -101,7 +101,7 @@ def test_list_and_serve_jpg_png_webp(flask_client, tmp_library):
     names = [item["name"] for item in body["backgrounds"]]
     # Case-insensitive sort; only top-level allowed image files.
     # RU: Сортировка без учёта регистра; только разрешённые картинки на верхнем уровне.
-    assert names == ["Alpha.JPEG", "art.WEBP", "banner.png", "zeta.jpg"]
+    assert names == ["Alpha.JPEG", "art.WEBP", "banner.png", "loop.GIF", "zeta.jpg"]
     assert all(item["url"] == f"/backgrounds/{item['name']}" for item in body["backgrounds"])
 
     served = flask_client.get("/backgrounds/zeta.jpg")
@@ -128,18 +128,24 @@ def test_list_and_serve_jpg_png_webp(flask_client, tmp_library):
     assert "image/webp" in (webp.content_type or "")
     webp.close()
 
+    gif = flask_client.get("/backgrounds/loop.GIF")
+    assert gif.status_code == 200
+    assert gif.data == _MIN_GIF
+    assert "image/gif" in (gif.content_type or "")
+    gif.close()
+
     # Unsupported under /backgrounds is rejected even if the file exists.
     # RU: Неподдерживаемое под /backgrounds отклоняется, даже если файл есть.
-    gif = flask_client.get("/backgrounds/skip.gif")
-    assert gif.status_code == 404
+    txt = flask_client.get("/backgrounds/notes.txt")
+    assert txt.status_code == 404
 
     missing = flask_client.get("/backgrounds/nope.jpg")
     assert missing.status_code == 404
 
 
 def test_list_background_files_helper(tmp_path: Path):
-    """Unit helper: empty / jpg+png+webp / ignore gif / case-insensitive sort.
-    RU: Юнит-хелпер: пусто / jpg+png+webp / gif игнор / сортировка без учёта регистра.
+    """Unit helper: empty / jpg+png+webp+gif / ignore txt / case-insensitive sort.
+    RU: Юнит-хелпер: пусто / jpg+png+webp+gif / txt игнор / сортировка без учёта регистра.
     """
     empty = tmp_path / "empty"
     empty.mkdir()
@@ -159,6 +165,7 @@ def test_list_background_files_helper(tmp_path: Path):
         "b.jpg",
         "c.PNG",
         "d.webp",
+        "e.gif",
     ]
 
 
@@ -175,4 +182,5 @@ def test_index_includes_background_rotator(flask_client):
     assert "BG_MIME_BY_EXT" in html
     assert '".png": "image/png"' in html
     assert '".webp": "image/webp"' in html
+    assert '".gif": "image/gif"' in html
     assert "isAllowedBackgroundUrl" in html
