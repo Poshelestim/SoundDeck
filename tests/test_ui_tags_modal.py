@@ -143,7 +143,7 @@ def live_app_url(tmp_library):
     """
     import app as app_module
 
-    upload_dir, db_path = tmp_library
+    upload_dir, db_path, _backgrounds_dir = tmp_library
     flask_app = app_module.create_app(
         upload_dir=upload_dir,
         db_path=db_path,

@@ -32,6 +32,12 @@ Open `http://127.0.0.1:5000`.
 - Localhost only — no auth / no slash commands in v1
 - Without `DISCORD_TOKEN`, the library + queue UI still work; Discord controls stay disabled
 
+## Rotating backgrounds
+
+Drop `.jpg` / `.jpeg` files into `backgrounds/` (next to `app.py`). The UI rotates them as a full-bleed layer behind the board (timer ~45s; also advances when the now-playing track changes). A dim overlay keeps text readable. An empty folder keeps the default gradient — no errors.
+
+Image bytes are gitignored; see `backgrounds/README.md`. Reload the page after adding or removing files.
+
 ## Tests
 
 ```bash

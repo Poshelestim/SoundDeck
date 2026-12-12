@@ -147,6 +147,11 @@ venv.bak/
 # SoundDeck local data
 uploads/*
 !uploads/.gitkeep
+# User JPG backgrounds (keep README + .gitkeep tracked).
+# RU: Пользовательские JPG-фоны (README + .gitkeep остаются в репо).
+backgrounds/*
+!backgrounds/.gitkeep
+!backgrounds/README.md
 sounddeck.db
 sounddeck.db-*
 
