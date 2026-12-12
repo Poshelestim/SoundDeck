@@ -382,11 +382,31 @@ python scripts/migrate_to_data_dir.py
 
 Миграция со старых путей в корне репозитория — тем же скриптом (`--dry-run` сначала).
 
+## REST API
+
+JSON routes used by the UI (no auth in v1). Full reference: [`docs/API.md`](docs/API.md).
+
+JSON-маршруты UI (без auth в v1). Полный справочник: [`docs/API.md`](docs/API.md).
+
+Highlights / кратко:
+
+| Area | Endpoints / notes |
+|------|-------------------|
+| Tracks list | `GET /api/tracks` — optional `page`/`limit` (omit both → full list); always `total` |
+| Upload | `POST /api/tracks` — disk guard **507** `insufficient_disk`; duplicate SHA-256 **409** `duplicate_track`; optional form `autoLoudness` |
+| Disk | `GET /api/disk` — free/total on uploads volume + `uploadAllowed` |
+| Settings | `GET`·`PATCH /api/settings` — LUFS, background rotate, auto-fill |
+| Self-deaf | `POST /api/discord/self-deaf` — `{ "selfDeaf": true\|false }` (never self-mute) |
+| Restart | `POST /api/system/restart` — needs `SOUNDDECK_WATCHDOG=1`; exit **75** |
+| Upload max | `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited) |
+
+Open PRs (not on `main` yet — see API doc pending section): suggest-tags [#42](https://github.com/Poshelestim/SoundDeck/pull/42); global `autoLoudness` [#45](https://github.com/Poshelestim/SoundDeck/pull/45); multi-select [#41](https://github.com/Poshelestim/SoundDeck/pull/41) omitted until merge.
+
 ## Hard limits / Жёсткие лимиты
 
-Operator-facing caps enforced in code (not every constant — the ones that change day-to-day use).
+Operator-facing caps enforced in code (not every constant — the ones that change day-to-day use). Full API detail: [`docs/API.md`](docs/API.md).
 
-Операторские потолки в коде (не каждая константа — то, что влияет на повседневное использование).
+Операторские потолки в коде (не каждая константа — то, что влияет на повседневное использование). Детали API: [`docs/API.md`](docs/API.md).
 
 | Limit / Лимит | Default | Notes |
 |---------------|---------|--------|
