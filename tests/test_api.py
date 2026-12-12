@@ -32,8 +32,8 @@ def _upload(client, filename: str = "tone.wav", nickname: str | None = "Tone", t
 
 
 def test_index_ok(flask_client):
-    """Index page loads and uses askText modal instead of window.prompt.
-    RU: Главная страница открывается и использует модал askText вместо window.prompt.
+    """Index page loads with askText + askConfirm modals (not window.prompt/confirm for those flows).
+    RU: Главная открывается с модалами askText + askConfirm (не window.prompt/confirm для этих потоков).
     """
     res = flask_client.get("/")
     assert res.status_code == 200
@@ -45,6 +45,11 @@ def test_index_ok(flask_client):
     assert 'id="text-modal"' in html
     assert 'prompt("Новый никнейм"' not in html
     assert 'prompt("Теги через запятую"' not in html
+    # Track delete must use askConfirm message box (SOU-42).
+    # RU: Удаление трека должно использовать askConfirm message box (SOU-42).
+    assert "function askConfirm" in html
+    assert 'id="confirm-modal"' in html
+    assert 'id="confirm-modal-message"' in html
     # Library sort + existing-tag filter chips (clear filter included).
     # RU: Сортировка библиотеки + чипы фильтра по существующим тегам (со сбросом).
     assert 'id="track-sort"' in html
