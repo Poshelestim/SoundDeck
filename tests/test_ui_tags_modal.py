@@ -236,7 +236,7 @@ def test_selenium_rename_and_tags_modal(live_app_url):
     """Selenium: cancel/rename/tags through the in-page askText modal.
     RU: Selenium: отмена/rename/tags через in-page модал askText.
     """
-    selenium = pytest.importorskip("selenium")
+    pytest.importorskip("selenium")
     from selenium import webdriver
     from selenium.webdriver.chrome.options import Options
     from selenium.webdriver.common.by import By
