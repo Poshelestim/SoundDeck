@@ -187,31 +187,95 @@ def test_queue_random_empty_library(flask_client):
     """POST /api/queue/random returns 404 when the library has no tracks.
     RU: POST /api/queue/random возвращает 404, если в библиотеке нет треков.
 
-    Also asserts the queue stays empty (no phantom enqueue on failure).
-    RU: Также проверяет, что очередь остаётся пустой (без фантомного enqueue при ошибке).
+    Covers the empty-library guard: exact error text, no `item`, queue unchanged.
+    RU: Покрывает защиту пустой библиотеки: точный текст ошибки, нет `item`, очередь без изменений.
     """
+    # Preconditions: fresh test DB has zero tracks and an empty play queue.
+    # RU: Предусловия: чистая тестовая БД без треков и с пустой очередью.
+    assert flask_client.get("/api/tracks").get_json()["tracks"] == []
+    assert flask_client.get("/api/queue").get_json()["queue"] == []
+
     res = flask_client.post("/api/queue/random", json={})
     assert res.status_code == 404
     body = res.get_json()
     assert body["ok"] is False
-    assert "empty" in body["error"].lower()
-    assert flask_client.get("/api/queue").get_json()["queue"] == []
+    assert body["error"] == "Library is empty"
+    assert "item" not in body
+    # Failed pick must not leave a phantom queue row.
+    # RU: Неудачный выбор не должен оставлять фантомную строку в очереди.
+    snap = flask_client.get("/api/queue").get_json()
+    assert snap["queue"] == []
+    assert snap["nowPlaying"] is None
+
+    # Body-less POST is the same path the UI uses (`body: "{}"` / empty JSON).
+    # RU: POST без тела — тот же путь, что использует UI (`body: "{}"` / пустой JSON).
+    again = flask_client.post("/api/queue/random")
+    assert again.status_code == 404
+    assert again.get_json()["error"] == "Library is empty"
+
+
+def test_queue_random_happy_path_single_track(flask_client):
+    """Happy path: sole library track is enqueued like POST /api/queue.
+    RU: Happy path: единственный трек библиотеки ставится в очередь как POST /api/queue.
+
+    With one track, random.choice has only one option — no monkeypatch needed.
+    Asserts response shape parity with a normal enqueue of the same trackId.
+    RU: С одним треком у random.choice один вариант — monkeypatch не нужен.
+    Проверяет совпадение формы ответа с обычным enqueue того же trackId.
+    """
+    track = _upload(flask_client, nickname="Solo", tags="sfx").get_json()["track"]
+
+    random_res = flask_client.post("/api/queue/random", json={})
+    assert random_res.status_code == 201
+    random_body = random_res.get_json()
+    assert random_body["ok"] is True
+    assert random_body["nowPlaying"] is None
+    assert len(random_body["queue"]) == 1
+
+    item = random_body["item"]
+    assert item["trackId"] == track["id"]
+    assert item["title"] == "Solo"
+    assert item["filename"] == track["filename"]
+    assert item["path"] == track["path"]
+    assert item["url"] == track["url"]
+    assert item["volume"] == 1.0
+    assert item["itemId"]
+    assert random_body["queue"][0]["itemId"] == item["itemId"]
+
+    # Clear and compare field-for-field with the normal enqueue endpoint.
+    # RU: Очищаем и сравниваем поля один-к-одному с обычным эндпоинтом enqueue.
+    flask_client.post("/api/queue/clear")
+    normal = flask_client.post("/api/queue", json={"trackId": track["id"]})
+    assert normal.status_code == 201
+    normal_item = normal.get_json()["item"]
+    for key in ("trackId", "title", "filename", "path", "url", "volume"):
+        assert item[key] == normal_item[key]
 
 
 def test_queue_random_enqueues_uniform_choice(flask_client, monkeypatch):
-    """POST /api/queue/random enqueues random.choice(list_tracks()) like normal enqueue.
-    RU: POST /api/queue/random ставит в очередь random.choice(list_tracks()) как обычный enqueue.
+    """Happy path (multi): POST /api/queue/random uses random.choice(list_tracks()).
+    RU: Happy path (несколько): POST /api/queue/random использует random.choice(list_tracks()).
 
-    Monkeypatches random.choice so CI asserts the exact picked trackId/title/volume.
-    RU: Патчит random.choice, чтобы CI проверял точные trackId/title/volume выбранного трека.
+    Monkeypatches random.choice so CI asserts the exact picked trackId/title/volume
+    and that the choice sequence contains every library id.
+    RU: Патчит random.choice, чтобы CI проверял точные trackId/title/volume
+    и что в sequence выбора есть каждый id библиотеки.
     """
     a = _upload(flask_client, nickname="A").get_json()["track"]
     b = _upload(flask_client, nickname="B").get_json()["track"]
     ids = {a["id"], b["id"]}
+    seen_seqs: list[list[str]] = []
+
+    def _pick_second(seq):
+        """Record ids passed to choice, then return the second track.
+        RU: Запоминает id, переданные в choice, затем возвращает второй трек.
+        """
+        seen_seqs.append([t["id"] for t in seq])
+        return seq[1]
 
     # Force the second library track so the pick is deterministic in CI.
     # RU: Фиксируем второй трек библиотеки, чтобы выбор был детерминированным в CI.
-    monkeypatch.setattr("app.random.choice", lambda seq: seq[1])
+    monkeypatch.setattr("app.random.choice", _pick_second)
 
     res = flask_client.post("/api/queue/random", json={})
     assert res.status_code == 201
@@ -225,10 +289,20 @@ def test_queue_random_enqueues_uniform_choice(flask_client, monkeypatch):
     assert len(body["queue"]) == 1
     assert body["queue"][0]["itemId"] == item["itemId"]
     assert body["nowPlaying"] is None
+    # choice must see the full library (order follows list_tracks / idx).
+    # RU: choice должен видеть всю библиотеку (порядок как у list_tracks / idx).
+    assert len(seen_seqs) == 1
+    assert set(seen_seqs[0]) == ids
 
     # A second random enqueue appends another item (same path as POST /api/queue).
     # RU: Повторный random enqueue добавляет ещё один элемент (тот же путь, что POST /api/queue).
-    monkeypatch.setattr("app.random.choice", lambda seq: seq[0])
+    def _pick_first(seq):
+        """Return the first track for a deterministic second enqueue.
+        RU: Возвращает первый трек для детерминированного второго enqueue.
+        """
+        return seq[0]
+
+    monkeypatch.setattr("app.random.choice", _pick_first)
     again = flask_client.post("/api/queue/random")
     assert again.status_code == 201
     assert len(again.get_json()["queue"]) == 2
