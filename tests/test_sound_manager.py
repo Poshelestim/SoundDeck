@@ -241,3 +241,40 @@ def test_index_increments(sound_manager, wav_file_storage):
     assert a["index"] == 1
     assert b["index"] == 2
     assert [t["nickname"] for t in sound_manager.list_tracks()] == ["A", "B"]
+
+
+def test_list_tracks_filter_sort_and_tags(sound_manager, wav_file_storage):
+    """list_tracks OR-filters by tags; sort by name/index/tag; list_all_tags unique.
+    RU: list_tracks OR-фильтрует по тегам; sort name/index/tag; list_all_tags уникален.
+    """
+    sound_manager.add_track(
+        wav_file_storage("1.wav"), nickname="Zebra", tags=["sfx", "loud"]
+    )
+    sound_manager.add_track(
+        wav_file_storage("2.wav"), nickname="Apple", tags=["meme"]
+    )
+    sound_manager.add_track(
+        wav_file_storage("3.wav"), nickname="Mango", tags=["sfx"]
+    )
+
+    assert sound_manager.list_all_tags() == ["loud", "meme", "sfx"]
+
+    by_sfx = sound_manager.list_tracks(tags=["SFX"])  # case-insensitive
+    assert [t["nickname"] for t in by_sfx] == ["Zebra", "Mango"]
+
+    by_name = sound_manager.list_tracks(sort="name")
+    assert [t["nickname"] for t in by_name] == ["Apple", "Mango", "Zebra"]
+
+    by_tag = sound_manager.list_tracks(sort="tag")
+    assert [t["nickname"] for t in by_tag] == ["Apple", "Mango", "Zebra"]
+
+    none = sound_manager.list_tracks(tags=["missing"])
+    assert none == []
+
+    with pytest.raises(SoundManagerError) as exc:
+        sound_manager.list_tracks(sort="bogus")
+    assert exc.value.status_code == 400
+
+    # createdAt is exposed on track dicts.
+    # RU: createdAt отдаётся в словаре трека.
+    assert sound_manager.list_tracks()[0].get("createdAt") is not None

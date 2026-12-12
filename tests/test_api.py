@@ -45,6 +45,14 @@ def test_index_ok(flask_client):
     assert 'id="text-modal"' in html
     assert 'prompt("Новый никнейм"' not in html
     assert 'prompt("Теги через запятую"' not in html
+    # Library sort + existing-tag filter chips (clear filter included).
+    # RU: Сортировка библиотеки + чипы фильтра по существующим тегам (со сбросом).
+    assert 'id="track-sort"' in html
+    assert 'id="tag-filter-chips"' in html
+    assert 'id="btn-clear-tag-filter"' in html
+    assert "function renderTagFilterChips" in html
+    assert 'params.append("tag"' in html
+    assert 'params.set("sort"' in html
 
 
 def test_tracks_crud_and_media(flask_client):
@@ -151,6 +159,65 @@ def test_upload_and_update_tags(flask_client):
 
     listed = flask_client.get("/api/tracks").get_json()["tracks"]
     assert listed[0]["tags"] == ["x", "y", "z"]
+
+
+def test_list_tracks_filter_and_sort(flask_client):
+    """GET /api/tracks supports tag OR-filter, sort modes, and availableTags.
+    RU: GET /api/tracks поддерживает OR-фильтр тегов, режимы sort и availableTags.
+    """
+    _upload(flask_client, filename="a.wav", nickname="Charlie", tags="sfx, intro")
+    _upload(flask_client, filename="b.wav", nickname="Alpha", tags="meme")
+    _upload(flask_client, filename="c.wav", nickname="Bravo", tags="sfx, meme")
+
+    empty_filter = flask_client.get("/api/tracks")
+    assert empty_filter.status_code == 200
+    body = empty_filter.get_json()
+    assert body["ok"] is True
+    assert body["sort"] == "index"
+    assert body["filterTags"] == []
+    assert body["availableTags"] == ["intro", "meme", "sfx"]
+    assert [t["nickname"] for t in body["tracks"]] == ["Charlie", "Alpha", "Bravo"]
+    assert all("createdAt" in t for t in body["tracks"])
+
+    # OR-match: sfx matches Charlie + Bravo (not Alpha-only meme).
+    # RU: ИЛИ: sfx → Charlie + Bravo (не Alpha только с meme).
+    by_sfx = flask_client.get("/api/tracks?tag=sfx").get_json()
+    assert by_sfx["filterTags"] == ["sfx"]
+    assert [t["nickname"] for t in by_sfx["tracks"]] == ["Charlie", "Bravo"]
+    # availableTags stays full-library even while filtered.
+    # RU: availableTags остаётся по всей библиотеке даже при фильтре.
+    assert by_sfx["availableTags"] == ["intro", "meme", "sfx"]
+
+    # Repeated / comma tags de-dupe; OR across selected.
+    # RU: Повтор / теги через запятую без дублей; ИЛИ по выбранным.
+    multi = flask_client.get("/api/tracks?tags=meme,sfx&tag=meme").get_json()
+    assert set(multi["filterTags"]) == {"meme", "sfx"}
+    assert {t["nickname"] for t in multi["tracks"]} == {"Charlie", "Alpha", "Bravo"}
+
+    by_name = flask_client.get("/api/tracks?sort=name").get_json()
+    assert by_name["sort"] == "name"
+    assert [t["nickname"] for t in by_name["tracks"]] == ["Alpha", "Bravo", "Charlie"]
+
+    by_tag = flask_client.get("/api/tracks?sort=tag").get_json()
+    assert by_tag["sort"] == "tag"
+    # First tag A–Z: Alpha(meme), Bravo(sfx), Charlie(sfx) — meme before sfx;
+    # among sfx, Bravo before Charlie by name.
+    # RU: Первый тег A–Z: Alpha(meme), Bravo(sfx), Charlie(sfx) — meme раньше sfx;
+    # среди sfx Bravo раньше Charlie по имени.
+    assert [t["nickname"] for t in by_tag["tracks"]] == ["Alpha", "Bravo", "Charlie"]
+
+    by_date = flask_client.get("/api/tracks?sort=date").get_json()
+    assert by_date["sort"] == "date"
+    assert len(by_date["tracks"]) == 3
+
+    # Combined: filter meme + sort name → Alpha, Bravo.
+    # RU: Вместе: фильтр meme + sort name → Alpha, Bravo.
+    combo = flask_client.get("/api/tracks?tag=meme&sort=name").get_json()
+    assert [t["nickname"] for t in combo["tracks"]] == ["Alpha", "Bravo"]
+
+    bad = flask_client.get("/api/tracks?sort=nope")
+    assert bad.status_code == 400
+    assert "sort" in bad.get_json()["error"].lower()
 
 
 def test_queue_endpoints(flask_client):

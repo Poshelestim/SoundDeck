@@ -173,6 +173,60 @@
       color: #9fd9cd;
       font-size: 0.75rem;
     }
+
+    /* Library toolbar: sort + existing-tag filter chips.
+       RU: Панель библиотеки: сортировка + чипы фильтра по существующим тегам. */
+    .library-toolbar {
+      display: grid;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--line);
+    }
+    .library-toolbar .sort-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .library-toolbar .sort-row label {
+      margin: 0;
+      flex: 0 0 auto;
+    }
+    .library-toolbar #track-sort {
+      width: auto;
+      min-width: 11rem;
+      flex: 0 1 auto;
+    }
+    .filter-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      min-height: 1.6rem;
+    }
+    .filter-chips .hint-inline {
+      color: var(--muted);
+      font-size: 0.78rem;
+    }
+    button.filter-chip {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      background: rgba(61, 184, 160, 0.08);
+      border-color: rgba(61, 184, 160, 0.3);
+      color: #9fd9cd;
+    }
+    button.filter-chip.active {
+      background: rgba(61, 184, 160, 0.28);
+      border-color: rgba(61, 184, 160, 0.65);
+      color: var(--text);
+      font-weight: 650;
+    }
+    button.filter-clear {
+      padding: 4px 10px;
+      font-size: 0.78rem;
+    }
     .item .tags-empty {
       margin-top: 6px;
       color: var(--muted);
@@ -302,6 +356,26 @@
             <button class="primary" type="submit">Добавить</button>
           </div>
         </form>
+        <!-- Sort + filter by existing tags (GET /api/tracks?sort=&tag=).
+             RU: Сортировка + фильтр по существующим тегам (GET /api/tracks?sort=&tag=). -->
+        <div class="library-toolbar" id="library-toolbar">
+          <div class="sort-row">
+            <label for="track-sort">Сортировка</label>
+            <select id="track-sort" aria-label="Sort library">
+              <option value="index">По индексу</option>
+              <option value="name">По имени</option>
+              <option value="date">По дате (новые)</option>
+              <option value="tag">По тегу</option>
+            </select>
+            <button id="btn-clear-tag-filter" class="ghost filter-clear" type="button" hidden>Сбросить фильтр</button>
+          </div>
+          <div class="field" style="margin-bottom:0;">
+            <label>Фильтр по тегам</label>
+            <div id="tag-filter-chips" class="filter-chips" aria-label="Filter by tags">
+              <span class="hint-inline">Тегов пока нет</span>
+            </div>
+          </div>
+        </div>
         <ul id="track-list" class="list"></ul>
       </section>
 
@@ -397,7 +471,14 @@
 
     let guildsCache = [];
     let tracksCache = [];
+    let availableTagsCache = [];
+    /** Selected filter tags (OR-match). RU: Выбранные теги фильтра (ИЛИ). */
+    let selectedFilterTags = [];
     let textModalResolver = null;
+
+    const trackSortSelect = document.getElementById("track-sort");
+    const tagFilterChips = document.getElementById("tag-filter-chips");
+    const btnClearTagFilter = document.getElementById("btn-clear-tag-filter");
 
     function toast(message, isError = false) {
       toastEl.textContent = message;
@@ -464,11 +545,50 @@
       return data;
     }
 
+    /**
+     * Render existing-tag filter chips; toggle updates selectedFilterTags + refresh.
+     * RU: Рисует чипы фильтра по существующим тегам; клик обновляет selectedFilterTags + refresh.
+     */
+    function renderTagFilterChips(availableTags) {
+      availableTagsCache = Array.isArray(availableTags) ? availableTags : [];
+      // Drop selections that no longer exist in the library.
+      // RU: Убираем выбранные теги, которых больше нет в библиотеке.
+      const foldSet = new Set(availableTagsCache.map(t => String(t).toLowerCase()));
+      selectedFilterTags = selectedFilterTags.filter(t => foldSet.has(String(t).toLowerCase()));
+      btnClearTagFilter.hidden = selectedFilterTags.length === 0;
+
+      tagFilterChips.innerHTML = "";
+      if (!availableTagsCache.length) {
+        tagFilterChips.innerHTML = '<span class="hint-inline">Тегов пока нет</span>';
+        return;
+      }
+      for (const tag of availableTagsCache) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "filter-chip";
+        btn.textContent = tag;
+        const active = selectedFilterTags.some(t => t.toLowerCase() === String(tag).toLowerCase());
+        if (active) btn.classList.add("active");
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+        btn.onclick = () => {
+          const fold = String(tag).toLowerCase();
+          const idx = selectedFilterTags.findIndex(t => t.toLowerCase() === fold);
+          if (idx >= 0) selectedFilterTags.splice(idx, 1);
+          else selectedFilterTags.push(tag);
+          refreshTracks().catch(e => toast(e.message, true));
+        };
+        tagFilterChips.appendChild(btn);
+      }
+    }
+
     function renderTracks(tracks) {
       tracksCache = tracks;
       trackList.innerHTML = "";
       if (!tracks.length) {
-        trackList.innerHTML = '<li class="item"><div><div class="name">Библиотека пуста</div><div class="meta">Загрузите первый трек</div></div></li>';
+        const filtered = selectedFilterTags.length > 0;
+        trackList.innerHTML = filtered
+          ? '<li class="item"><div><div class="name">Нет треков с выбранными тегами</div><div class="meta">Сбросьте фильтр или выберите другие теги</div></div></li>'
+          : '<li class="item"><div><div class="name">Библиотека пуста</div><div class="meta">Загрузите первый трек</div></div></li>';
         return;
       }
       for (const t of tracks) {
@@ -691,10 +811,32 @@
       return Math.max(0, Math.min(2, n));
     }
 
+    /**
+     * Load library with current sort + tag filter query params.
+     * RU: Грузит библиотеку с текущими query-параметрами sort + фильтр тегов.
+     */
     async function refreshTracks() {
-      const data = await api("/api/tracks");
+      const params = new URLSearchParams();
+      const sort = (trackSortSelect && trackSortSelect.value) || "index";
+      params.set("sort", sort);
+      for (const tag of selectedFilterTags) params.append("tag", tag);
+      const qs = params.toString();
+      const data = await api(`/api/tracks${qs ? `?${qs}` : ""}`);
+      if (trackSortSelect && data.sort) trackSortSelect.value = data.sort;
+      if (Array.isArray(data.filterTags)) {
+        selectedFilterTags = data.filterTags.slice();
+      }
+      renderTagFilterChips(data.availableTags || []);
       renderTracks(data.tracks || []);
     }
+
+    trackSortSelect.addEventListener("change", () => {
+      refreshTracks().catch(e => toast(e.message, true));
+    });
+    btnClearTagFilter.addEventListener("click", () => {
+      selectedFilterTags = [];
+      refreshTracks().catch(e => toast(e.message, true));
+    });
 
     async function refreshQueue() {
       const data = await api("/api/queue");
