@@ -211,15 +211,66 @@ Multi-stage image: **Python 3.12** via [astral-sh/uv](https://github.com/astral-
 
 Образ: **Python 3.12** через [astral-sh/uv](https://github.com/astral-sh/uv), FFmpeg + libopus в runtime, зависимости через `uv pip` из `requirements.txt`. См. `Dockerfile` и `.dockerignore`.
 
+### Build locally / Локальная сборка
+
 ```bash
 docker build -t sounddeck .
 docker run --rm -p 5000:5000 --env-file .env \
   -v "$(pwd)/uploads:/app/uploads" \
   -v "$(pwd)/backgrounds:/app/backgrounds" \
+  -v "$(pwd)/sounddeck.db:/app/sounddeck.db" \
   sounddeck
 ```
 
 Open `http://127.0.0.1:5000`. Image sets `FLASK_HOST=0.0.0.0`. Pass `DISCORD_TOKEN` via `--env-file` / `-e` (never bake secrets into the image). Mount or copy `sounddeck.db` if you need a persistent library across containers.
+
+### Pull from GHCR (VPS) / Скачать из GHCR
+
+CI publishes on every push to `main` and on git tags to **`ghcr.io/poshelestim/sounddeck`** (workflow: `.github/workflows/docker-publish.yml`). Package names on GHCR are lowercase.
+
+CI публикует образ при каждом push в `main` и на git-теги в **`ghcr.io/poshelestim/sounddeck`**. Имена пакетов в GHCR — в нижнем регистре.
+
+1. **Make the package visible** (first publish only): GitHub → Packages → `sounddeck` → Package settings → change visibility to **Public**, or keep Private and use a PAT with `read:packages` for `docker login`.
+
+   **Видимость пакета** (после первой публикации): Packages → `sounddeck` → сделать **Public**, либо оставить Private и логиниться PAT с `read:packages`.
+
+2. **Pull / Скачать**
+
+   ```bash
+   docker pull ghcr.io/poshelestim/sounddeck:latest
+   ```
+
+   Tag / version example (after pushing a git tag):
+
+   ```bash
+   docker pull ghcr.io/poshelestim/sounddeck:v1.0.0
+   ```
+
+   Private package login (PAT or `GITHUB_TOKEN` with `read:packages`):
+
+   ```bash
+   echo "$CR_PAT" | docker login ghcr.io -u USERNAME --password-stdin
+   docker pull ghcr.io/poshelestim/sounddeck:latest
+   ```
+
+3. **Run on a VPS / Запуск на VPS**
+
+   ```bash
+   # Prepare host dirs + .env with DISCORD_TOKEN (never commit secrets)
+   mkdir -p uploads backgrounds
+   touch sounddeck.db
+   # cp .env.example .env  && edit DISCORD_TOKEN
+
+   docker run -d --name sounddeck --restart unless-stopped \
+     -p 5000:5000 \
+     --env-file .env \
+     -v "$(pwd)/uploads:/app/uploads" \
+     -v "$(pwd)/backgrounds:/app/backgrounds" \
+     -v "$(pwd)/sounddeck.db:/app/sounddeck.db" \
+     ghcr.io/poshelestim/sounddeck:latest
+   ```
+
+   UI: `http://<host>:5000`. Bind `FLASK_HOST` is already `0.0.0.0` in the image.
 
 ## Requirements
 
