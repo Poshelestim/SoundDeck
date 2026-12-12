@@ -339,8 +339,9 @@
             <div class="row">
               <input id="target-lufs" type="number" step="0.5" min="-50" max="0" value="-16" style="width:7rem;flex:0 0 auto;">
               <button id="btn-save-target-lufs" class="ghost" type="button">Сохранить</button>
+              <button id="btn-recompute-volumes" class="ghost" type="button">Пересчитать все</button>
             </div>
-            <p class="hint" style="margin:6px 0 0;">Для новых загрузок с авторегулировкой. Уже сохранённые треки не пересчитываются.</p>
+            <p class="hint" style="margin:6px 0 0;">Новые загрузки с авторегулировкой берут цель сразу. «Пересчитать все» заново меряет LUFS и обновляет volume у существующих треков (без перекодирования).</p>
           </div>
         </section>
 
@@ -724,8 +725,8 @@
       } catch (err) { toast(err.message, true); }
     });
 
-    // Save global loudness target; existing track.volume rows are not recomputed.
-    // RU: Сохраняет глобальную цель громкости; существующие track.volume не пересчитываются.
+    // Save global loudness target; existing volumes stay until «Пересчитать все».
+    // RU: Сохраняет глобальную цель громкости; volume треков — до «Пересчитать все».
     document.getElementById("btn-save-target-lufs").onclick = async () => {
       const input = document.getElementById("target-lufs");
       try {
@@ -737,6 +738,29 @@
         if (next != null) input.value = String(next);
         toast(`Цель LUFS: ${input.value}`);
       } catch (e) { toast(e.message, true); }
+    };
+
+    // Batch: FFmpeg loudnorm on every file → rewrite track.volume toward target.
+    // RU: Пакетно: FFmpeg loudnorm по каждому файлу → переписать track.volume под цель.
+    document.getElementById("btn-recompute-volumes").onclick = async () => {
+      const btn = document.getElementById("btn-recompute-volumes");
+      if (!confirm("Пересчитать громкость всех треков под текущую цель LUFS?")) return;
+      btn.disabled = true;
+      try {
+        const data = await api("/api/settings/recompute-volumes", {
+          method: "POST",
+          body: "{}",
+        });
+        await refreshTracks();
+        await refreshQueue();
+        const n = (data.updated || []).length;
+        const failed = (data.failed || []).length;
+        toast(`Обновлено: ${n}` + (failed ? `, ошибок: ${failed}` : ""));
+      } catch (e) {
+        toast(e.message, true);
+      } finally {
+        btn.disabled = false;
+      }
     };
 
     guildSelect.addEventListener("change", () => fillChannels());

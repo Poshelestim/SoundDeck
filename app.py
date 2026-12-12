@@ -164,8 +164,10 @@ def _register_routes(flask_app: Flask) -> None:
         """Update global settings; currently targetLufs only.
         RU: Обновляет глобальные настройки; пока только targetLufs.
 
-        Changing the target alone does not recompute existing track volumes.
-        RU: Смена цели сама по себе не пересчитывает volume существующих треков.
+        Changing the target alone does not recompute existing track volumes —
+        use POST /api/settings/recompute-volumes for that.
+        RU: Смена цели сама по себе не пересчитывает volume существующих треков —
+        для этого POST /api/settings/recompute-volumes.
         """
         data = request.get_json(silent=True) or {}
         if "targetLufs" not in data and "target_lufs" not in data:
@@ -173,6 +175,23 @@ def _register_routes(flask_app: Flask) -> None:
         raw = data.get("targetLufs", data.get("target_lufs"))
         value = sounds.set_target_lufs(raw)
         return jsonify({"ok": True, "settings": sounds.get_settings(), "targetLufs": value})
+
+    @flask_app.post("/api/settings/recompute-volumes")
+    def api_recompute_volumes():
+        """Remeasure all library tracks and set volume toward the global LUFS target.
+        RU: Переизмеряет все треки библиотеки и ставит volume под глобальную цель LUFS.
+
+        Refreshes queue/nowPlaying volume snapshots for every updated trackId.
+        Files are not re-encoded.
+        RU: Обновляет снимки volume в очереди/nowPlaying для каждого изменённого trackId.
+        Файлы не перекодируются.
+        """
+        result = sounds.recompute_all_volumes()
+        for item in result.get("updated") or []:
+            track_id = item.get("id")
+            if track_id is not None:
+                queue.update_track_volume(track_id, item["volume"])
+        return jsonify({"ok": True, **result, "tracks": sounds.list_tracks()})
 
     @flask_app.patch("/api/tracks/<track_id>")
     def api_update_track(track_id: str):
