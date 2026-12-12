@@ -16,12 +16,15 @@ from typing import Any
 logger = logging.getLogger("sounddeck.sounds")
 
 ALLOWED_EXTENSIONS = {".mp3", ".wav", ".flac", ".m4a"}
-# Default max multipart upload size (50 MiB). Override via SOUNDDECK_MAX_UPLOAD_BYTES.
-# RU: Макс. размер multipart-загрузки по умолчанию (50 МиБ). Override — SOUNDDECK_MAX_UPLOAD_BYTES.
-DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-# Sentinel: SOUNDDECK_MAX_UPLOAD_BYTES=-1 → no size cap (Flask MAX_CONTENT_LENGTH=None).
-# RU: Сентинел: SOUNDDECK_MAX_UPLOAD_BYTES=-1 → без лимита размера (Flask MAX_CONTENT_LENGTH=None).
+# Sentinel / default: -1 → no size cap (Flask MAX_CONTENT_LENGTH=None).
+# Set SOUNDDECK_MAX_UPLOAD_BYTES to a positive byte count to enforce a cap (e.g. 50 MiB).
+# RU: Сентинел / default: -1 → без лимита (Flask MAX_CONTENT_LENGTH=None).
+# Положительное значение SOUNDDECK_MAX_UPLOAD_BYTES — потолок в байтах (напр. 50 МиБ).
 UNLIMITED_MAX_UPLOAD_BYTES = -1
+DEFAULT_MAX_UPLOAD_BYTES = UNLIMITED_MAX_UPLOAD_BYTES
+# Optional documented example cap (not the runtime default).
+# RU: Пример опционального потолка (не runtime default).
+EXAMPLE_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 ENV_MAX_UPLOAD_BYTES = "SOUNDDECK_MAX_UPLOAD_BYTES"
 # Backward-compatible alias: documented default (not the live env-resolved value).
 # RU: Совместимый алиас: задокументированный default (не live значение из env).
@@ -59,16 +62,16 @@ DEFAULT_AUTO_FILL_QUEUE = False
 
 
 def resolve_max_upload_bytes(raw: str | None = None) -> int:
-    """Parse ``SOUNDDECK_MAX_UPLOAD_BYTES`` (bytes); default ``DEFAULT_MAX_UPLOAD_BYTES``.
-    RU: Парсит ``SOUNDDECK_MAX_UPLOAD_BYTES`` (байты); default — ``DEFAULT_MAX_UPLOAD_BYTES``.
+    """Parse ``SOUNDDECK_MAX_UPLOAD_BYTES`` (bytes); default unlimited (``-1``).
+    RU: Парсит ``SOUNDDECK_MAX_UPLOAD_BYTES`` (байты); default — без лимита (``-1``).
 
     Used by Flask ``MAX_CONTENT_LENGTH`` and ``SoundManager`` size checks so both
-    share one knob. ``-1`` → ``UNLIMITED_MAX_UPLOAD_BYTES`` (no cap). Empty /
-    missing / non-integer / ``0`` / other negatives → default (warning on bad
+    share one knob. Missing / empty / ``-1`` → unlimited. Positive → cap in bytes.
+    Non-integer / ``0`` / other negatives → default unlimited (warning on bad
     explicit values).
     RU: Flask ``MAX_CONTENT_LENGTH`` и проверка размера в ``SoundManager`` делят
-    один рычаг. ``-1`` → ``UNLIMITED_MAX_UPLOAD_BYTES`` (без потолка). Пусто /
-    нет / не int / ``0`` / другие отрицательные → default (warning при мусоре).
+    один рычаг. Нет / пусто / ``-1`` → без лимита. Положительное → потолок в байтах.
+    Не int / ``0`` / другие отрицательные → default unlimited (warning при мусоре).
     """
     if raw is None:
         raw = os.getenv(ENV_MAX_UPLOAD_BYTES)
@@ -81,20 +84,20 @@ def resolve_max_upload_bytes(raw: str | None = None) -> int:
         value = int(text, 10)
     except ValueError:
         logger.warning(
-            "Invalid %s=%r; using default %s bytes",
+            "Invalid %s=%r; using default unlimited (%s)",
             ENV_MAX_UPLOAD_BYTES,
             raw,
-            DEFAULT_MAX_UPLOAD_BYTES,
+            UNLIMITED_MAX_UPLOAD_BYTES,
         )
         return DEFAULT_MAX_UPLOAD_BYTES
     if value == UNLIMITED_MAX_UPLOAD_BYTES:
         return UNLIMITED_MAX_UPLOAD_BYTES
     if value <= 0:
         logger.warning(
-            "Non-positive %s=%r; using default %s bytes (use -1 for unlimited)",
+            "Non-positive %s=%r; using default unlimited (%s)",
             ENV_MAX_UPLOAD_BYTES,
             raw,
-            DEFAULT_MAX_UPLOAD_BYTES,
+            UNLIMITED_MAX_UPLOAD_BYTES,
         )
         return DEFAULT_MAX_UPLOAD_BYTES
     return value
@@ -161,13 +164,13 @@ class SoundManager:
         On open, removes orphan audio files in ``upload_dir`` with no DB row
         (e.g. left by a hard kill mid-upload during restart — SOU-24).
         ``max_upload_bytes`` defaults to ``resolve_max_upload_bytes()`` (env
-        ``SOUNDDECK_MAX_UPLOAD_BYTES``, else 50 MiB; ``-1`` = unlimited).
+        ``SOUNDDECK_MAX_UPLOAD_BYTES``, else ``-1`` unlimited).
         RU: Создаёт ``upload_dir`` и родительский каталог ``db_path``, чтобы
         Docker volume вроде ``/data/sounddeck.db`` работал при пустом ``/data``.
         При открытии удаляет сиротские аудиофайлы в ``upload_dir`` без строки БД
         (напр. после hard kill mid-upload при restart — SOU-24).
         ``max_upload_bytes`` по умолчанию — ``resolve_max_upload_bytes()`` (env
-        ``SOUNDDECK_MAX_UPLOAD_BYTES``, иначе 50 МиБ; ``-1`` = без лимита).
+        ``SOUNDDECK_MAX_UPLOAD_BYTES``, иначе ``-1`` без лимита).
         """
         self.upload_dir = Path(upload_dir)
         self.db_path = Path(db_path)

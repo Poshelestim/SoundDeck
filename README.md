@@ -51,9 +51,9 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
    copy .env.example .env
    ```
 
-   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (default 50 MiB — see **Hard limits**).
+   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited — see **Hard limits**).
 
-   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (по умолчанию 50 МиБ — см. **Hard limits**).
+   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (по умолчанию `-1` без лимита — см. **Hard limits**).
 
    **Do not commit `.env` / secrets. / Не коммитьте `.env` и секреты.**
 
@@ -160,9 +160,9 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
    cp .env.example .env
    ```
 
-   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (default 50 MiB — see **Hard limits**).
+   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited — see **Hard limits**).
 
-   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (по умолчанию 50 МиБ — см. **Hard limits**).
+   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (по умолчанию `-1` без лимита — см. **Hard limits**).
 
    **Do not commit `.env` / secrets. / Не коммитьте `.env` и секреты.**
 
@@ -390,7 +390,7 @@ Operator-facing caps enforced in code (not every constant — the ones that chan
 
 | Limit / Лимит | Default | Notes |
 |---------------|---------|--------|
-| Max upload / request body | **50 MiB** | `SOUNDDECK_MAX_UPLOAD_BYTES` (bytes; default `52428800`). Sets Flask `MAX_CONTENT_LENGTH` + SoundManager check. `-1` = unlimited. Empty/invalid/`0`/other negatives → default. |
+| Max upload / request body | **unlimited** (`-1`) | `SOUNDDECK_MAX_UPLOAD_BYTES` (bytes; default `-1`). Sets Flask `MAX_CONTENT_LENGTH` + SoundManager check. Positive = byte cap (e.g. `52428800` = 50 MiB). Empty/invalid/`0`/other negatives → default unlimited. |
 | Audio formats | `.mp3` `.wav` `.flac` `.m4a` | Allow-list only (`ALLOWED_EXTENSIONS`) |
 | Free disk before upload | **≥ 1 GiB** free on uploads volume | POST `/api/tracks` → `507` `insufficient_disk` |
 | Duplicate audio | SHA-256 `content_hash` | Same bytes → `409` `duplicate_track` (no second copy) |
@@ -399,12 +399,12 @@ Operator-facing caps enforced in code (not every constant — the ones that chan
 | Target LUFS | **−16** default; clamp **−50…0** | `GET`·`PATCH /api/settings` (`targetLufs`) |
 | Auto-fill queue | **off** | Settings toggle; fills pending up to queue max |
 
-Examples:
+Examples (default is already unlimited when unset):
 
 ```bash
-# 10 MiB cap
-SOUNDDECK_MAX_UPLOAD_BYTES=10485760 python app.py
-# Unlimited (no Flask body / SoundManager size check)
+# Optional 50 MiB cap
+SOUNDDECK_MAX_UPLOAD_BYTES=52428800 python app.py
+# Explicit unlimited (same as default)
 SOUNDDECK_MAX_UPLOAD_BYTES=-1 python app.py
 ```
 
