@@ -81,6 +81,85 @@ def test_remove_and_clear(queue_service: QueueService):
     assert b["itemId"]  # still a valid former id reference
 
 
+def test_move_reorders_pending_queue(queue_service: QueueService):
+    """move() relocates a pending item by 0-based index and notifies on change.
+    RU: move() переставляет pending-элемент по 0-based индексу и notify при смене.
+
+    Now-playing is untouched; missing itemId → False; same/clamp no-op skips notify.
+    RU: Now-playing не трогается; нет itemId → False; same/clamp no-op без notify.
+    """
+    a = queue_service.enqueue(_track("a", "A"))
+    b = queue_service.enqueue(_track("b", "B"))
+    c = queue_service.enqueue(_track("c", "C"))
+    calls: list[int] = []
+    queue_service.add_listener(lambda: calls.append(1))
+
+    assert queue_service.move(a["itemId"], 2) is True
+    assert [i["trackId"] for i in queue_service.snapshot()["queue"]] == ["b", "c", "a"]
+    assert calls == [1]
+
+    assert queue_service.move(c["itemId"], 0) is True
+    assert [i["trackId"] for i in queue_service.snapshot()["queue"]] == ["c", "b", "a"]
+    assert calls == [1, 1]
+
+    # Idempotent same index: still True, no extra notify.
+    # RU: Идемпотентный тот же индекс: всё ещё True, без лишнего notify.
+    before = len(calls)
+    assert queue_service.move(c["itemId"], 0) is True
+    assert len(calls) == before
+    assert [i["trackId"] for i in queue_service.snapshot()["queue"]] == ["c", "b", "a"]
+
+    # Out-of-range clamps to ends without error.
+    # RU: За пределами clamp к краям без ошибки.
+    assert queue_service.move(a["itemId"], 99) is True
+    assert [i["trackId"] for i in queue_service.snapshot()["queue"]] == ["c", "b", "a"]
+    assert queue_service.move(a["itemId"], -5) is True
+    assert [i["trackId"] for i in queue_service.snapshot()["queue"]] == ["a", "c", "b"]
+
+    assert queue_service.move("missing", 0) is False
+
+    # Pending reorder must not disturb nowPlaying.
+    # RU: Перестановка pending не должна трогать nowPlaying.
+    queue_service.pop_next()  # now playing A; pending C, B
+    np_before = queue_service.snapshot()["nowPlaying"]["trackId"]
+    head = queue_service.snapshot()["queue"][0]
+    assert queue_service.move(head["itemId"], 1) is True
+    snap = queue_service.snapshot()
+    assert snap["nowPlaying"]["trackId"] == np_before
+    assert [i["trackId"] for i in snap["queue"]] == ["b", "c"]
+
+
+def test_move_relative_up_down(queue_service: QueueService):
+    """move_relative(-1/+1) implements UI up/down under one lock.
+    RU: move_relative(-1/+1) реализует UI вверх/вниз под одним lock.
+
+    Boundary steps are successful no-ops (no notify); missing id → False.
+    RU: Шаги у края — успешный no-op (без notify); нет id → False.
+    """
+    a = queue_service.enqueue(_track("a", "A"))
+    b = queue_service.enqueue(_track("b", "B"))
+    c = queue_service.enqueue(_track("c", "C"))
+    calls: list[int] = []
+    queue_service.add_listener(lambda: calls.append(1))
+
+    assert queue_service.move_relative(b["itemId"], -1) is True  # up
+    assert [i["trackId"] for i in queue_service.snapshot()["queue"]] == ["b", "a", "c"]
+    assert calls == [1]
+
+    assert queue_service.move_relative(b["itemId"], 1) is True  # down
+    assert [i["trackId"] for i in queue_service.snapshot()["queue"]] == ["a", "b", "c"]
+    assert calls == [1, 1]
+
+    before = len(calls)
+    assert queue_service.move_relative(a["itemId"], -1) is True  # already head
+    assert len(calls) == before
+    assert [i["trackId"] for i in queue_service.snapshot()["queue"]] == ["a", "b", "c"]
+
+    assert queue_service.move_relative(c["itemId"], 1) is True  # already tail
+    assert len(calls) == before
+    assert queue_service.move_relative("missing", 1) is False
+
+
 def test_pop_next_sets_now_playing(queue_service: QueueService):
     """pop_next promotes the head item into nowPlaying.
     RU: pop_next переносит головной элемент в nowPlaying.
