@@ -255,13 +255,19 @@ class SoundManager:
         """Remeasure every track and rewrite volume toward the global LUFS target.
         RU: Переизмеряет каждый трек и переписывает volume под глобальную цель LUFS.
 
+        Driven by UI «Пересчитать все» / POST /api/settings/recompute-volumes.
         Does not re-encode files — only updates the volume column (same as upload auto).
         Tracks that fail measurement are left unchanged and listed under failed.
-        RU: Не перекодирует файлы — только колонку volume (как auto при загрузке).
+        Near-identical volumes (eps) count as unchanged to avoid noisy writes.
+        RU: Вызывается из UI «Пересчитать все» / POST /api/settings/recompute-volumes.
+        Не перекодирует файлы — только колонку volume (как auto при загрузке).
         Треки с ошибкой измерения не меняются и попадают в failed.
+        Почти тот же volume (eps) считается unchanged, чтобы не шуметь записью.
         """
         from loudness import suggest_volume_for_file
 
+        # Optional override for tests; production passes None → settings target.
+        # RU: Опциональный override для тестов; в проде None → цель из settings.
         target = self.get_target_lufs() if target_lufs is None else float(target_lufs)
         updated: list[dict[str, Any]] = []
         failed: list[dict[str, Any]] = []
@@ -269,6 +275,8 @@ class SoundManager:
 
         for track in self.list_tracks():
             path = Path(track["path"])
+            # One-pass FFmpeg loudnorm → clamped linear gain, or None on failure.
+            # RU: Однопроходный FFmpeg loudnorm → clamped линейный gain, или None при сбое.
             suggested = suggest_volume_for_file(path, target)
             if suggested is None:
                 failed.append(
@@ -280,6 +288,8 @@ class SoundManager:
                 )
                 continue
             previous = float(track.get("volume", DEFAULT_TRACK_VOLUME))
+            # Skip no-op updates so PATCH listeners / queue churn stay quiet.
+            # RU: Пропускаем пустые апдейты, чтобы не будить слушателей / очередь зря.
             if abs(previous - suggested) < 1e-6:
                 unchanged += 1
                 continue

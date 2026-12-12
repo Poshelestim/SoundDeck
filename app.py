@@ -181,12 +181,20 @@ def _register_routes(flask_app: Flask) -> None:
         """Remeasure all library tracks and set volume toward the global LUFS target.
         RU: Переизмеряет все треки библиотеки и ставит volume под глобальную цель LUFS.
 
-        Refreshes queue/nowPlaying volume snapshots for every updated trackId.
+        Body is unused (target comes from settings). Response includes updated/failed/
+        unchanged counts plus a fresh tracks list for the UI.
+        Refreshes queue/nowPlaying volume snapshots for every updated trackId so
+        the next Discord play picks up the new gain without re-enqueue.
         Files are not re-encoded.
-        RU: Обновляет снимки volume в очереди/nowPlaying для каждого изменённого trackId.
+        RU: Тело запроса не нужно (цель из settings). В ответе — updated/failed/
+        unchanged и свежий список tracks для UI.
+        Обновляет снимки volume в очереди/nowPlaying для каждого изменённого trackId,
+        чтобы следующий Discord play взял новый gain без повторного enqueue.
         Файлы не перекодируются.
         """
         result = sounds.recompute_all_volumes()
+        # Keep in-memory queue snapshots aligned with the rewritten library volumes.
+        # RU: Держим снимки очереди в памяти в синхроне с переписанными volume библиотеки.
         for item in result.get("updated") or []:
             track_id = item.get("id")
             if track_id is not None:
