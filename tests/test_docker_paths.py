@@ -60,8 +60,8 @@ def test_create_app_explicit_args_override_env(tmp_path, monkeypatch):
 
 
 def test_dockerfile_and_entrypoint_present():
-    """Image ships entrypoint + mkdir for default data dirs (SOU-46).
-    RU: Образ содержит entrypoint + mkdir для каталогов данных по умолчанию (SOU-46).
+    """Image ships entrypoint + mkdir for default data/ dirs (SOU-46/47).
+    RU: Образ содержит entrypoint + mkdir для каталогов data/ по умолчанию (SOU-46/47).
     """
     root = Path(__file__).resolve().parents[1]
     entry = (root / "docker-entrypoint.sh").read_text(encoding="utf-8")
@@ -70,7 +70,8 @@ def test_dockerfile_and_entrypoint_present():
     assert "SOUNDDECK_DB_PATH" in entry
     assert "docker-entrypoint.sh" in dockerfile
     assert "ENTRYPOINT" in dockerfile
-    assert "mkdir -p /app/uploads" in dockerfile
+    assert "mkdir -p /app/data/uploads /app/data/backgrounds" in dockerfile
+    assert "$APP_DIR/data/uploads" in entry
 
 
 def test_compose_and_env_example_prefer_data_dir():

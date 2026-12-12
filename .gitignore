@@ -144,18 +144,25 @@ ENV/
 env.bak/
 venv.bak/
 
-# SoundDeck local data
-uploads/*
-!uploads/.gitkeep
-# User JPG backgrounds (keep README + .gitkeep tracked).
-# RU: Пользовательские JPG-фоны (README + .gitkeep остаются в репо).
-backgrounds/*
-!backgrounds/.gitkeep
-!backgrounds/README.md
-sounddeck.db
-sounddeck.db-*
-# Docker Compose preferred data volume (./data → /data).
-data/
+# SoundDeck local data (SOU-47: defaults under data/).
+# RU: Локальные данные SoundDeck (SOU-47: defaults под data/).
+data/uploads/*
+!data/uploads/.gitkeep
+# User backgrounds (keep README + .gitkeep tracked).
+# RU: Пользовательские фоны (README + .gitkeep остаются в репо).
+data/backgrounds/*
+!data/backgrounds/.gitkeep
+!data/backgrounds/README.md
+data/sounddeck.db
+data/sounddeck.db-*
+# Legacy root paths (pre–data/ layout) — keep ignored after migration.
+# Leading `/` = repo root only (do not ignore data/uploads or data/backgrounds).
+# RU: Старые пути в корне (до data/) — игнорировать после миграции.
+# Ведущий `/` = только корень репо (не трогать data/uploads и data/backgrounds).
+/uploads/
+/backgrounds/
+/sounddeck.db
+/sounddeck.db-*
 
 # Spyder project settings
 .spyderproject

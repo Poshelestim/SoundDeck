@@ -317,9 +317,30 @@ CI публикует образ при каждом push в `main` и на git-
   - Bot needs **Connect** + **Speak** in the target voice channel
   - Invite the bot to your guild; pick guild/channel in the UI (or set `DISCORD_*` defaults)
 
+## Data layout / Расположение данных
+
+Local defaults (SOU-47), same relative layout Compose mounts as `./data` → `/data`:
+
+| Path | Role |
+|------|------|
+| `data/sounddeck.db` | SQLite metadata |
+| `data/uploads/` | Audio files |
+| `data/backgrounds/` | Rotating UI images |
+
+Override with `SOUNDDECK_DB_PATH` / `SOUNDDECK_UPLOAD_DIR` / `SOUNDDECK_BACKGROUNDS_DIR` (Compose already sets these to `/data/...`).
+
+**Migrating from the old repo-root layout** (`uploads/`, `backgrounds/`, `sounddeck.db` next to `app.py`):
+
+```bash
+python scripts/migrate_to_data_dir.py --dry-run
+python scripts/migrate_to_data_dir.py
+```
+
+Миграция со старых путей в корне репозитория — тем же скриптом (`--dry-run` сначала).
+
 ## v1 notes
 
-- Audio files live in `uploads/`; metadata (`index`, `originalName`, `nickname`, `tags`) in `sounddeck.db`
+- Audio files live in `data/uploads/`; metadata (`index`, `originalName`, `nickname`, `tags`) in `data/sounddeck.db`
 - Rename changes **nickname only** (stable file id)
 - Queue is **in-memory** (lost on restart)
 - Localhost only — no auth / no slash commands in v1
@@ -327,9 +348,9 @@ CI публикует образ при каждом push в `main` и на git-
 
 ## Rotating backgrounds
 
-Drop `.jpg` / `.jpeg` / `.png` / `.webp` / `.gif` files into `backgrounds/` (next to `app.py`). The UI rotates them as a full-bleed layer behind the board (also advances when the now-playing track changes). Rotation interval defaults to **45s** and is configurable via Discord-panel settings / `GET`·`PATCH /api/settings` (`backgroundRotateSeconds`, clamped 5–600, persisted in SQLite). A dim overlay keeps text readable. An empty folder keeps the default gradient — no errors.
+Drop `.jpg` / `.jpeg` / `.png` / `.webp` / `.gif` files into `data/backgrounds/`. The UI rotates them as a full-bleed layer behind the board (also advances when the now-playing track changes). Rotation interval defaults to **45s** and is configurable via Discord-panel settings / `GET`·`PATCH /api/settings` (`backgroundRotateSeconds`, clamped 5–600, persisted in SQLite). A dim overlay keeps text readable. An empty folder keeps the default gradient — no errors.
 
-Image bytes are gitignored; see `backgrounds/README.md`. Reload the page after adding or removing files.
+Image bytes are gitignored; see `data/backgrounds/README.md`. Reload the page after adding or removing files.
 
 ## Tests
 

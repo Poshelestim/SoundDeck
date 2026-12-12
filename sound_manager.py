@@ -1,5 +1,5 @@
-"""Sound library: SQLite metadata + audio files under uploads/.
-RU: Библиотека звуков: метаданные в SQLite + аудиофайлы в uploads/.
+"""Sound library: SQLite metadata + audio files under data/uploads/ (default).
+RU: Библиотека звуков: метаданные в SQLite + аудиофайлы в data/uploads/ (по умолчанию).
 """
 
 from __future__ import annotations
@@ -56,8 +56,8 @@ class SoundManager:
 
     def __init__(
         self,
-        upload_dir: str | Path = "uploads",
-        db_path: str | Path = "sounddeck.db",
+        upload_dir: str | Path = "data/uploads",
+        db_path: str | Path = "data/sounddeck.db",
     ) -> None:
         """Open (or create) the upload dir and SQLite schema.
         RU: Открывает (или создаёт) каталог загрузок и схему SQLite.

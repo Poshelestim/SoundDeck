@@ -1,12 +1,14 @@
 #!/bin/sh
-# SoundDeck container entrypoint (SOU-46): ensure data dirs exist before app.py.
-# RU: Entrypoint контейнера SoundDeck (SOU-46): каталоги данных до запуска app.py.
+# SoundDeck container entrypoint (SOU-46/47): ensure data dirs exist before app.py.
+# RU: Entrypoint контейнера SoundDeck (SOU-46/47): каталоги данных до запуска app.py.
 set -eu
 
 APP_DIR="${APP_DIR:-/app}"
-UPLOAD_DIR="${SOUNDDECK_UPLOAD_DIR:-$APP_DIR/uploads}"
-BACKGROUNDS_DIR="${SOUNDDECK_BACKGROUNDS_DIR:-$APP_DIR/backgrounds}"
-DB_PATH="${SOUNDDECK_DB_PATH:-$APP_DIR/sounddeck.db}"
+# Defaults match local data/ layout; Compose overrides to /data via SOUNDDECK_*.
+# RU: Defaults как локальный data/; Compose перекрывает на /data через SOUNDDECK_*.
+UPLOAD_DIR="${SOUNDDECK_UPLOAD_DIR:-$APP_DIR/data/uploads}"
+BACKGROUNDS_DIR="${SOUNDDECK_BACKGROUNDS_DIR:-$APP_DIR/data/backgrounds}"
+DB_PATH="${SOUNDDECK_DB_PATH:-$APP_DIR/data/sounddeck.db}"
 
 mkdir -p "$UPLOAD_DIR" "$BACKGROUNDS_DIR"
 DB_PARENT=$(dirname "$DB_PATH")
