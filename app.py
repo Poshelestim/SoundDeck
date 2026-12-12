@@ -7,6 +7,7 @@ from __future__ import annotations
 import atexit
 import logging
 import os
+import random
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -312,6 +313,25 @@ def _register_routes(flask_app: Flask) -> None:
         track = sounds.get_track(track_id)
         if track is None:
             return _error("Track not found", 404)
+        item = queue.enqueue(track)
+        # Queue listener kicks Discord playback when the bot is already in a VC.
+        # RU: Слушатель очереди запускает воспроизведение, если бот уже в голосовом канале.
+        return jsonify({"ok": True, "item": item, **queue.snapshot()}), 201
+
+    @flask_app.post("/api/queue/random")
+    def api_enqueue_random():
+        """Enqueue one uniformly random track from the library.
+        RU: Ставит в очередь один равномерно случайный трек из библиотеки.
+
+        Picks with random.choice over list_tracks(); same enqueue path as POST /api/queue.
+        Empty library → 404 (nothing to pick).
+        RU: Выбор через random.choice по list_tracks(); тот же enqueue, что POST /api/queue.
+        Пустая библиотека → 404 (нечего выбирать).
+        """
+        tracks = sounds.list_tracks()
+        if not tracks:
+            return _error("Library is empty", 404)
+        track = random.choice(tracks)
         item = queue.enqueue(track)
         # Queue listener kicks Discord playback when the bot is already in a VC.
         # RU: Слушатель очереди запускает воспроизведение, если бот уже в голосовом канале.

@@ -310,6 +310,7 @@
           <h2>Очередь Discord</h2>
           <div id="now-playing" class="now"><span>Сейчас: —</span></div>
           <div class="row" style="margin-bottom: 10px;">
+            <button id="btn-random" class="primary" type="button" title="Random">Случайный</button>
             <button id="btn-skip" type="button">Skip</button>
             <button id="btn-stop" class="danger" type="button">Stop</button>
             <button id="btn-clear" class="ghost" type="button">Очистить очередь</button>
@@ -791,6 +792,17 @@
         await api("/api/discord/leave", { method: "POST", body: "{}" });
         await refreshDiscord();
         toast("Left voice");
+      } catch (e) { toast(e.message, true); }
+    };
+    /**
+     * Enqueue one uniform-random library track via POST /api/queue/random.
+     * RU: Ставит в очередь один равномерно случайный трек через POST /api/queue/random.
+     */
+    document.getElementById("btn-random").onclick = async () => {
+      try {
+        await api("/api/queue/random", { method: "POST", body: "{}" });
+        await refreshQueue();
+        toast("Случайный трек в очереди");
       } catch (e) { toast(e.message, true); }
     };
     document.getElementById("btn-skip").onclick = async () => {

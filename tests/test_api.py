@@ -183,6 +183,63 @@ def test_queue_endpoints(flask_client):
     assert cleared.get_json()["queue"] == []
 
 
+def test_queue_random_empty_library(flask_client):
+    """POST /api/queue/random returns 404 when the library has no tracks.
+    RU: POST /api/queue/random возвращает 404, если в библиотеке нет треков.
+    """
+    res = flask_client.post("/api/queue/random", json={})
+    assert res.status_code == 404
+    body = res.get_json()
+    assert body["ok"] is False
+    assert "empty" in body["error"].lower()
+    assert flask_client.get("/api/queue").get_json()["queue"] == []
+
+
+def test_queue_random_enqueues_uniform_choice(flask_client, monkeypatch):
+    """POST /api/queue/random enqueues random.choice(list_tracks()) like normal enqueue.
+    RU: POST /api/queue/random ставит в очередь random.choice(list_tracks()) как обычный enqueue.
+    """
+    a = _upload(flask_client, nickname="A").get_json()["track"]
+    b = _upload(flask_client, nickname="B").get_json()["track"]
+    ids = {a["id"], b["id"]}
+
+    # Force the second library track so the pick is deterministic in CI.
+    # RU: Фиксируем второй трек библиотеки, чтобы выбор был детерминированным в CI.
+    monkeypatch.setattr("app.random.choice", lambda seq: seq[1])
+
+    res = flask_client.post("/api/queue/random", json={})
+    assert res.status_code == 201
+    body = res.get_json()
+    assert body["ok"] is True
+    item = body["item"]
+    assert item["trackId"] == b["id"]
+    assert item["title"] == "B"
+    assert item["volume"] == 1.0
+    assert item["trackId"] in ids
+    assert len(body["queue"]) == 1
+    assert body["queue"][0]["itemId"] == item["itemId"]
+    assert body["nowPlaying"] is None
+
+    # A second random enqueue appends another item (same path as POST /api/queue).
+    # RU: Повторный random enqueue добавляет ещё один элемент (тот же путь, что POST /api/queue).
+    monkeypatch.setattr("app.random.choice", lambda seq: seq[0])
+    again = flask_client.post("/api/queue/random")
+    assert again.status_code == 201
+    assert len(again.get_json()["queue"]) == 2
+    assert again.get_json()["queue"][1]["trackId"] == a["id"]
+
+
+def test_queue_random_button_in_index(flask_client):
+    """Queue panel exposes «Случайный» wired to POST /api/queue/random.
+    RU: Панель очереди показывает «Случайный», привязанный к POST /api/queue/random.
+    """
+    html = flask_client.get("/").data.decode("utf-8")
+    assert 'id="btn-random"' in html
+    assert "Случайный" in html
+    assert 'title="Random"' in html
+    assert '/api/queue/random' in html
+
+
 def test_delete_track_removes_from_queue(flask_client):
     """Deleting a library track also removes it from the play queue.
     RU: Удаление трека библиотеки также убирает его из очереди воспроизведения.
