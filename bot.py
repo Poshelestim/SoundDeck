@@ -169,19 +169,36 @@ class DiscordBotService:
         """
         if discord.opus.is_loaded():
             return
-        # Prefer discord.py's bundled Windows DLL; fall back to default discovery.
-        # RU: Сначала DLL из discord.py на Windows; иначе стандартный поиск.
+        # Prefer discord.py's bundled Windows DLL; on Linux that .dll is present but
+        # not loadable (invalid ELF), so always fall back to default / system paths.
+        # RU: Сначала DLL из discord.py на Windows; на Linux этот .dll есть, но
+        # не грузится (invalid ELF) — поэтому всегда падаем на system/default.
         target = "x64" if struct.calcsize("P") * 8 > 32 else "x86"
         bundled = os.path.join(os.path.dirname(discord.opus.__file__), "bin", f"libopus-0.{target}.dll")
         try:
-            if os.path.isfile(bundled):
+            if os.name == "nt" and os.path.isfile(bundled):
                 discord.opus.load_opus(bundled)
-            elif not discord.opus._load_default():  # noqa: SLF001
-                logger.error("libopus failed to load — Discord playback will be silent")
-                return
         except Exception as exc:  # noqa: BLE001
-            logger.exception("libopus load failed: %s", exc)
-            return
+            logger.warning("bundled libopus load failed: %s", exc)
+
+        if not discord.opus.is_loaded():
+            try:
+                if not discord.opus._load_default():  # noqa: SLF001
+                    for path in (
+                        "libopus.so.0",
+                        "libopus.so",
+                        "/usr/lib/x86_64-linux-gnu/libopus.so.0",
+                        "/lib/x86_64-linux-gnu/libopus.so.0",
+                    ):
+                        try:
+                            discord.opus.load_opus(path)
+                        except Exception:  # noqa: BLE001
+                            continue
+                        if discord.opus.is_loaded():
+                            break
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("libopus load failed: %s", exc)
+
         if discord.opus.is_loaded():
             logger.info("libopus loaded for Discord voice")
         else:
