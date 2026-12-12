@@ -283,6 +283,39 @@
       min-width: 11rem;
       flex: 0 1 auto;
     }
+    /* Page size + prev/next for GET /api/tracks page/limit (SOU-54).
+       RU: Размер страницы + prev/next для GET /api/tracks page/limit (SOU-54). */
+    .library-toolbar .page-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .library-toolbar .page-row label {
+      margin: 0;
+      flex: 0 0 auto;
+    }
+    .library-toolbar #track-page-size {
+      width: auto;
+      min-width: 6.5rem;
+      flex: 0 1 auto;
+    }
+    .library-toolbar .page-meta {
+      color: var(--muted);
+      font-size: 0.82rem;
+      margin-left: 2px;
+    }
+    .library-toolbar .page-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      margin-left: auto;
+    }
+    .library-toolbar .page-nav button {
+      padding: 4px 10px;
+      font-size: 0.78rem;
+    }
     .filter-chips {
       display: flex;
       flex-wrap: wrap;
@@ -556,8 +589,8 @@
                RU: Свободное место тома uploads; сервер блокирует загрузку при &lt; 1 ГБ (SOU-22). -->
           <p id="disk-free" class="disk-free" aria-live="polite">Свободно на диске: …</p>
         </form>
-        <!-- Sort + filter by existing tags (GET /api/tracks?sort=&tag=).
-             RU: Сортировка + фильтр по существующим тегам (GET /api/tracks?sort=&tag=). -->
+        <!-- Sort + filter + optional page/limit (GET /api/tracks).
+             RU: Сортировка + фильтр + опциональные page/limit (GET /api/tracks). -->
         <div class="library-toolbar" id="library-toolbar">
           <div class="sort-row">
             <label for="track-sort">Сортировка</label>
@@ -568,6 +601,22 @@
               <option value="tag">По тегу</option>
             </select>
             <button id="btn-clear-tag-filter" class="ghost filter-clear" type="button" hidden>Сбросить фильтр</button>
+          </div>
+          <!-- Page size: All omits page/limit; 25/50/100 send page+limit (max 100).
+               RU: Размер страницы: «Все» без page/limit; 25/50/100 шлют page+limit (макс 100). -->
+          <div class="page-row" id="library-page-row">
+            <label for="track-page-size">На странице</label>
+            <select id="track-page-size" aria-label="Tracks per page">
+              <option value="all" selected>Все</option>
+              <option value="25">25</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+            </select>
+            <span id="track-page-meta" class="page-meta" aria-live="polite"></span>
+            <div class="page-nav">
+              <button id="btn-tracks-prev" class="ghost" type="button" title="Previous page" disabled>← Назад</button>
+              <button id="btn-tracks-next" class="ghost" type="button" title="Next page" disabled>Вперёд →</button>
+            </div>
           </div>
           <div class="field" style="margin-bottom:0;">
             <label>Фильтр по тегам</label>
@@ -580,7 +629,7 @@
              RU: Multi-select: пакетный enqueue + пакетное add/replace тегов (SOU-33). -->
         <div class="selection-bar" id="selection-bar" hidden>
           <span class="selection-count" id="selection-count">Выбрано: 0</span>
-          <button id="btn-select-all-visible" class="ghost" type="button" title="Select all visible">Выбрать все</button>
+          <button id="btn-select-all-visible" class="ghost" type="button" title="Select all on this page">Выбрать все</button>
           <button id="btn-clear-selection" class="ghost" type="button" title="Clear selection">Снять выбор</button>
           <button id="btn-enqueue-selected" class="primary" type="button" title="Enqueue selected">В очередь</button>
           <button id="btn-add-tags-selected" type="button" title="Add tags to selected">Добавить теги</button>
@@ -776,6 +825,16 @@
     const trackSortSelect = document.getElementById("track-sort");
     const tagFilterChips = document.getElementById("tag-filter-chips");
     const btnClearTagFilter = document.getElementById("btn-clear-tag-filter");
+    const trackPageSizeSelect = document.getElementById("track-page-size");
+    const trackPageMeta = document.getElementById("track-page-meta");
+    const btnTracksPrev = document.getElementById("btn-tracks-prev");
+    const btnTracksNext = document.getElementById("btn-tracks-next");
+    /** 1-based page when a numeric page size is chosen; ignored for «All».
+        RU: 1-based страница при выбранном размере; для «Все» не используется. */
+    let tracksPage = 1;
+    /** Last paginated response metadata (null when loading full list / «All»).
+        RU: Метаданные последнего paginated-ответа (null при полном списке / «Все»). */
+    let tracksPageInfo = null;
     const selectionBar = document.getElementById("selection-bar");
     const selectionCount = document.getElementById("selection-count");
     const btnSelectAllVisible = document.getElementById("btn-select-all-visible");
@@ -1158,6 +1217,7 @@
           // Keep server auto-fill tag filter in sync with chips when auto-fill is on.
           // RU: Держим серверный фильтр тегов auto-fill в синхроне с чипами, если вкл.
           syncAutoFillTagsFromFilter().catch(() => {});
+          tracksPage = 1;
           refreshTracks().catch(e => toast(e.message, true));
         };
         tagFilterChips.appendChild(btn);
@@ -1666,30 +1726,119 @@
     }
 
     /**
-     * Load library with current sort + tag filter query params.
-     * RU: Грузит библиотеку с текущими query-параметрами sort + фильтр тегов.
+     * Resolve UI page-size select: null = «All» (omit page/limit), else 25/50/100.
+     * Caps at API MAX_PAGE_LIMIT (100); unknown values fall back to «All».
+     * RU: Размер страницы из select: null = «Все» (без page/limit), иначе 25/50/100.
+     * Не выше API MAX_PAGE_LIMIT (100); неизвестные значения → «Все».
+     */
+    function selectedPageLimit() {
+      const raw = trackPageSizeSelect ? String(trackPageSizeSelect.value || "all") : "all";
+      if (raw === "all" || raw === "") return null;
+      const n = Number(raw);
+      if (!Number.isFinite(n) || n < 1) return null;
+      return Math.min(100, Math.floor(n));
+    }
+
+    /**
+     * Update page meta label + prev/next enabled state from last list response.
+     * RU: Обновляет подпись страницы и доступность prev/next по последнему ответу.
+     */
+    function renderTracksPagination(data) {
+      const total = Number(data && data.total);
+      const totalSafe = Number.isFinite(total) && total >= 0 ? total : (data.tracks || []).length;
+      const limit = selectedPageLimit();
+      if (limit == null || data.page == null) {
+        tracksPageInfo = null;
+        if (trackPageMeta) {
+          trackPageMeta.textContent = totalSafe
+            ? `Всего: ${totalSafe}`
+            : "";
+        }
+        if (btnTracksPrev) btnTracksPrev.disabled = true;
+        if (btnTracksNext) btnTracksNext.disabled = true;
+        return;
+      }
+      const page = Number(data.page) || 1;
+      const pages = Number(data.pages);
+      const pagesSafe = Number.isFinite(pages) && pages >= 0
+        ? pages
+        : (totalSafe ? Math.ceil(totalSafe / limit) : 0);
+      tracksPage = page;
+      tracksPageInfo = { page, limit: Number(data.limit) || limit, pages: pagesSafe, total: totalSafe };
+      if (trackPageMeta) {
+        trackPageMeta.textContent = pagesSafe
+          ? `Страница ${page} из ${pagesSafe} · ${totalSafe}`
+          : `Всего: ${totalSafe}`;
+      }
+      if (btnTracksPrev) btnTracksPrev.disabled = page <= 1 || pagesSafe === 0;
+      if (btnTracksNext) btnTracksNext.disabled = pagesSafe === 0 || page >= pagesSafe;
+    }
+
+    /**
+     * Load library with current sort + tag filter (+ optional page/limit).
+     * RU: Грузит библиотеку с sort + фильтром тегов (+ опционально page/limit).
+     *
+     * «Все» omits page/limit (full filtered list). Numeric size sends page+limit.
+     * Multi-select applies to the loaded page only (updateSelectionBar prunes).
+     * RU: «Все» без page/limit (полный отфильтрованный список). Число — page+limit.
+     * Multi-select только по загруженной странице (updateSelectionBar чистит).
      */
     async function refreshTracks() {
       const params = new URLSearchParams();
       const sort = (trackSortSelect && trackSortSelect.value) || "index";
       params.set("sort", sort);
       for (const tag of selectedFilterTags) params.append("tag", tag);
+      const limit = selectedPageLimit();
+      if (limit != null) {
+        params.set("page", String(Math.max(1, tracksPage | 0 || 1)));
+        params.set("limit", String(limit));
+      }
       const qs = params.toString();
       const data = await api(`/api/tracks${qs ? `?${qs}` : ""}`);
       if (trackSortSelect && data.sort) trackSortSelect.value = data.sort;
       if (Array.isArray(data.filterTags)) {
         selectedFilterTags = data.filterTags.slice();
       }
+      // If filter/sort emptied later pages, clamp to last page and refetch once.
+      // RU: Если фильтр/sort опустошил дальние страницы — clamp на последнюю и refetch.
+      if (
+        limit != null
+        && data.page != null
+        && Number(data.pages) >= 1
+        && Number(data.page) > Number(data.pages)
+        && (data.tracks || []).length === 0
+      ) {
+        tracksPage = Number(data.pages);
+        return refreshTracks();
+      }
       renderTagFilterChips(data.availableTags || []);
       renderTracks(data.tracks || []);
+      renderTracksPagination(data);
     }
 
     trackSortSelect.addEventListener("change", () => {
+      tracksPage = 1;
       refreshTracks().catch(e => toast(e.message, true));
     });
     btnClearTagFilter.addEventListener("click", () => {
       selectedFilterTags = [];
+      tracksPage = 1;
       syncAutoFillTagsFromFilter().catch(() => {});
+      refreshTracks().catch(e => toast(e.message, true));
+    });
+    trackPageSizeSelect.addEventListener("change", () => {
+      tracksPage = 1;
+      refreshTracks().catch(e => toast(e.message, true));
+    });
+    btnTracksPrev.addEventListener("click", () => {
+      if (tracksPage <= 1) return;
+      tracksPage -= 1;
+      refreshTracks().catch(e => toast(e.message, true));
+    });
+    btnTracksNext.addEventListener("click", () => {
+      const max = tracksPageInfo && tracksPageInfo.pages ? tracksPageInfo.pages : null;
+      if (max != null && tracksPage >= max) return;
+      tracksPage += 1;
       refreshTracks().catch(e => toast(e.message, true));
     });
 

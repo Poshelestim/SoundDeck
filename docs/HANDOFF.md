@@ -28,6 +28,7 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 | Per-track volume + upload LUFS / global target + «Пересчитать все» | **Done** — merged [PR #13](https://github.com/Poshelestim/SoundDeck/pull/13) |
 | Random enqueue («Случайный») | **Done** — merged [PR #14](https://github.com/Poshelestim/SoundDeck/pull/14) |
 | Library tag filter chips + sort; random respects tags | **Done** — merged [PR #15](https://github.com/Poshelestim/SoundDeck/pull/15) |
+| Library UI pagination (page size + prev/next; All = full list) | **In PR** — SOU-54 on optional GET `/api/tracks` `page`/`limit` (SOU-23) |
 | Now-playing elapsed/total (ffprobe duration) | **Done** — merged [PR #16](https://github.com/Poshelestim/SoundDeck/pull/16) |
 | Discord chat commands (SOU-18) | **Queued** — post-v1; plan `discord-chat-commands` |
 | Voice commands optional (SOU-19) | **Queued** — after chat commands |
@@ -57,7 +58,7 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 | `bot.py` | DiscordBotService: join/play/skip/stop, auto-leave empty VC, volume via PCM transform, duration probe at play, `_schedule_pump` coalesce, `release_current_for_delete`, `_ensure_opus`, FFmpeg `-nostdin`/`-vn` |
 | `loudness.py` | FFmpeg loudnorm / LUFS helpers; global upload autoLoudness (settings); batch recompute |
 | `media_duration.py` | ffprobe duration probe for now-playing elapsed/total |
-| `templates/index.html` | UI: library filter/sort chips, volume/LUFS, random, queue, askText modal, ▶ preview vs «В очередь», now-playing time |
+| `templates/index.html` | UI: library filter/sort chips, page size + prev/next (SOU-54), multi-select, volume/LUFS, random, queue, askText modal, ▶ preview vs «В очередь», now-playing time |
 | `tests/` | `test_api`, `test_bot`, `test_queue_service`, `test_sound_manager`, `test_loudness`, `test_media_duration`, `test_four_bugs`, `test_ui_tags_modal` |
 | `pyproject.toml`, `uv.lock`, `.env.example`, `README.md` | deps (`davey>=0.1.7,<0.2`) + pytest/ruff config / docs |
 | `data/` | Default local SQLite + uploads + backgrounds (SOU-47); Compose mounts `./data` → `/data` |

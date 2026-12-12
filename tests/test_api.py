@@ -816,6 +816,39 @@ def test_multi_select_ui_contract(flask_client):
     assert "Заменить теги" in html
 
 
+def test_tracks_pagination_ui_contract(flask_client):
+    """Index library toolbar wires optional page/limit with All / 25 / 50 / 100 (SOU-54).
+    RU: Панель библиотеки на главной шлёт опциональные page/limit: Все / 25 / 50 / 100 (SOU-54).
+
+    Contract: page-size select (All omits params), prev/next ids, helpers, reset to page 1.
+    RU: Контракт: select размера (Все без params), id prev/next, хелперы, сброс на страницу 1.
+    """
+    html = flask_client.get("/").data.decode("utf-8")
+    assert 'id="track-page-size"' in html
+    assert 'id="track-page-meta"' in html
+    assert 'id="btn-tracks-prev"' in html
+    assert 'id="btn-tracks-next"' in html
+    assert 'id="library-page-row"' in html
+    assert '<option value="all" selected>Все</option>' in html
+    assert '<option value="25">25</option>' in html
+    assert '<option value="50">50</option>' in html
+    assert '<option value="100">100</option>' in html
+    # No page size above API max 100.
+    # RU: Нет размера страницы выше API max 100.
+    assert 'value="200"' not in html
+    assert "function selectedPageLimit" in html
+    assert "function renderTracksPagination" in html
+    assert 'params.set("page"' in html
+    assert 'params.set("limit"' in html
+    assert "Math.min(100," in html
+    # Filter / sort / page-size change resets to page 1.
+    # RU: Смена фильтра / сортировки / размера сбрасывает на страницу 1.
+    assert html.count("tracksPage = 1") >= 3
+    assert "На странице" in html
+    assert "← Назад" in html
+    assert "Вперёд →" in html
+
+
 def test_queue_random_empty_library(flask_client):
     """POST /api/queue/random returns 404 when the library has no tracks.
     RU: POST /api/queue/random возвращает 404, если в библиотеке нет треков.

@@ -381,7 +381,7 @@ Highlights / кратко:
 
 | Area | Endpoints / notes |
 |------|-------------------|
-| Tracks list | `GET /api/tracks` — optional `page`/`limit` (omit both → full list); always `total` |
+| Tracks list | `GET /api/tracks` — optional `page`/`limit` (omit both → full list); always `total`; UI: Все / 25 / 50 / 100 + prev/next |
 | Suggest tags | `GET /api/tracks/suggest-tags?filename=&nickname=` — advisory existing-tag matches |
 | Upload | `POST /api/tracks` — disk guard **507** `insufficient_disk`; duplicate SHA-256 **409** `duplicate_track`; loudness follows global `autoLoudness` |
 | Multi-select | `POST /api/queue/batch`, `POST /api/tracks/bulk-tags` (`mode`: `add`\|`replace`) |
