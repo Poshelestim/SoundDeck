@@ -323,14 +323,22 @@ def _register_routes(flask_app: Flask) -> None:
         """Enqueue one uniformly random track from the library.
         RU: Ставит в очередь один равномерно случайный трек из библиотеки.
 
-        Picks with random.choice over list_tracks(); same enqueue path as POST /api/queue.
-        Empty library → 404 (nothing to pick).
-        RU: Выбор через random.choice по list_tracks(); тот же enqueue, что POST /api/queue.
-        Пустая библиотека → 404 (нечего выбирать).
+        Picks with random.choice over list_tracks(); same enqueue path as POST /api/queue
+        (volume snapshot + queue listener wake for Discord when already in a VC).
+        Empty library → 404 (nothing to pick) — not 400, so clients can treat it like
+        a missing resource rather than a malformed body.
+        RU: Выбор через random.choice по list_tracks(); тот же enqueue, что POST /api/queue
+        (снимок volume + wake слушателя очереди для Discord, если бот уже в VC).
+        Пустая библиотека → 404 (нечего выбирать) — не 400, чтобы клиенты считали это
+        отсутствием ресурса, а не битым телом запроса.
         """
+        # Full library snapshot; order is library index, pick is uniform by list position.
+        # RU: Полный снимок библиотеки; порядок — индекс библиотеки, выбор равномерный по позиции.
         tracks = sounds.list_tracks()
         if not tracks:
             return _error("Library is empty", 404)
+        # Uniform among current library rows (duplicates allowed across repeated calls).
+        # RU: Равномерно среди текущих строк библиотеки (повторы между вызовами допустимы).
         track = random.choice(tracks)
         item = queue.enqueue(track)
         # Queue listener kicks Discord playback when the bot is already in a VC.
