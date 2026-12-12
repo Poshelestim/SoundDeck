@@ -205,10 +205,26 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
 
    Hermetic / офлайн: temp upload dir + SQLite; Discord client mocked; no token required.
 
+## Docker
+
+Multi-stage image: **Python 3.12** via [astral-sh/uv](https://github.com/astral-sh/uv), FFmpeg + libopus at runtime, deps installed with `uv pip` from `requirements.txt`. See `Dockerfile` and `.dockerignore`.
+
+Образ: **Python 3.12** через [astral-sh/uv](https://github.com/astral-sh/uv), FFmpeg + libopus в runtime, зависимости через `uv pip` из `requirements.txt`. См. `Dockerfile` и `.dockerignore`.
+
+```bash
+docker build -t sounddeck .
+docker run --rm -p 5000:5000 --env-file .env \
+  -v "$(pwd)/uploads:/app/uploads" \
+  -v "$(pwd)/backgrounds:/app/backgrounds" \
+  sounddeck
+```
+
+Open `http://127.0.0.1:5000`. Image sets `FLASK_HOST=0.0.0.0`. Pass `DISCORD_TOKEN` via `--env-file` / `-e` (never bake secrets into the image). Mount or copy `sounddeck.db` if you need a persistent library across containers.
+
 ## Requirements
 
-- **Python 3.10+**
-- **FFmpeg on PATH** (needed for Discord voice playback via `discord.FFmpegPCMAudio`)
+- **Python 3.10+** (Docker image uses **3.12**)
+- **FFmpeg on PATH** (needed for Discord voice playback via `discord.FFmpegPCMAudio`; included in the Docker image)
 - **Discord bot token** in local `.env` as `DISCORD_TOKEN`
   - Bot needs **Connect** + **Speak** in the target voice channel
   - Invite the bot to your guild; pick guild/channel in the UI (or set `DISCORD_*` defaults)
