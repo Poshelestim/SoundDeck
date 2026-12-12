@@ -4,14 +4,45 @@ RU: Библиотека звуков: метаданные в SQLite + ауди
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
+import os
+import re
 import sqlite3
 import uuid
 from pathlib import Path
 from typing import Any
 
+logger = logging.getLogger("sounddeck.sounds")
+
+# Split filename/nickname (and multi-word tags) into alphanumeric tokens for suggest-tags.
+# RU: Режет имя файла/никнейм (и многословные теги) на буквенно-цифровые токены для suggest-tags.
+_TAG_TOKEN_RE = re.compile(r"[0-9A-Za-zА-Яа-яЁё]+", re.UNICODE)
+
 ALLOWED_EXTENSIONS = {".mp3", ".wav", ".flac", ".m4a"}
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+# Sentinel / default: -1 → no size cap (Flask MAX_CONTENT_LENGTH=None).
+# Set SOUNDDECK_MAX_UPLOAD_BYTES to a positive byte count to enforce a cap (e.g. 50 MiB).
+# RU: Сентинел / default: -1 → без лимита (Flask MAX_CONTENT_LENGTH=None).
+# Положительное значение SOUNDDECK_MAX_UPLOAD_BYTES — потолок в байтах (напр. 50 МиБ).
+UNLIMITED_MAX_UPLOAD_BYTES = -1
+DEFAULT_MAX_UPLOAD_BYTES = UNLIMITED_MAX_UPLOAD_BYTES
+# Optional documented example cap (not the runtime default).
+# RU: Пример опционального потолка (не runtime default).
+EXAMPLE_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+ENV_MAX_UPLOAD_BYTES = "SOUNDDECK_MAX_UPLOAD_BYTES"
+# Backward-compatible alias: documented default (not the live env-resolved value).
+# RU: Совместимый алиас: задокументированный default (не live значение из env).
+MAX_UPLOAD_BYTES = DEFAULT_MAX_UPLOAD_BYTES
+# Uniqueness: SHA-256 of file bytes (stored filename is UUID — original name alone is weak).
+# RU: Уникальность: SHA-256 байтов файла (filename в БД — UUID; одно original_name слабо).
+HASH_CHUNK_BYTES = 1024 * 1024
+# User-facing reject copy (UI toasts API `error` as-is; product UI is RU).
+# EN equivalent: "This track is already in the library".
+# RU: Текст отказа для пользователя (тост показывает `error` как есть; UI на RU).
+# EN-эквивалент: "This track is already in the library".
+DUPLICATE_TRACK_ERROR_RU = "Такой трек уже есть в библиотеке"
+DUPLICATE_TRACK_CODE = "duplicate_track"
 # Per-track playback gain: 1.0 = 100%, up to 2.0 (200%) for quiet clips.
 # RU: Громкость трека: 1.0 = 100%, до 2.0 (200%) для тихих клипов.
 DEFAULT_TRACK_VOLUME = 1.0
@@ -25,6 +56,9 @@ SETTING_BACKGROUND_ROTATE_SECONDS = "background_rotate_seconds"
 # RU: Автозаполнение пустой pending-очереди при простое (SOU-32); по умолчанию выкл.
 SETTING_AUTO_FILL_QUEUE = "auto_fill_queue"
 SETTING_AUTO_FILL_TAGS = "auto_fill_tags"
+# Global upload auto-loudness (SOU-55); not per-track / not per-upload form.
+# RU: Глобальная авторегулировка при загрузке (SOU-55); не per-track / не form на загрузке.
+SETTING_AUTO_LOUDNESS = "auto_loudness"
 # Default / clamp for UI background rotation interval (seconds).
 # RU: Значение по умолчанию / clamp интервала смены фонов UI (секунды).
 DEFAULT_BACKGROUND_ROTATE_SECONDS = 45
@@ -33,6 +67,70 @@ MAX_BACKGROUND_ROTATE_SECONDS = 600
 # Auto-fill defaults: disabled; empty tags = full library (same as random enqueue).
 # RU: Дефолты автозаполнения: выкл; пустые теги = вся библиотека (как random enqueue).
 DEFAULT_AUTO_FILL_QUEUE = False
+# Auto-loudness on upload defaults ON — meme/sfx packs vary wildly in level.
+# RU: Авторегулировка при загрузке по умолчанию ВКЛ — громкость мемов/sfx сильно гуляет.
+DEFAULT_AUTO_LOUDNESS = True
+
+
+def resolve_max_upload_bytes(raw: str | None = None) -> int:
+    """Parse ``SOUNDDECK_MAX_UPLOAD_BYTES`` (bytes); default unlimited (``-1``).
+    RU: Парсит ``SOUNDDECK_MAX_UPLOAD_BYTES`` (байты); default — без лимита (``-1``).
+
+    Used by Flask ``MAX_CONTENT_LENGTH`` and ``SoundManager`` size checks so both
+    share one knob. Missing / empty / ``-1`` → unlimited. Positive → cap in bytes.
+    Non-integer / ``0`` / other negatives → default unlimited (warning on bad
+    explicit values).
+    RU: Flask ``MAX_CONTENT_LENGTH`` и проверка размера в ``SoundManager`` делят
+    один рычаг. Нет / пусто / ``-1`` → без лимита. Положительное → потолок в байтах.
+    Не int / ``0`` / другие отрицательные → default unlimited (warning при мусоре).
+    """
+    if raw is None:
+        raw = os.getenv(ENV_MAX_UPLOAD_BYTES)
+    if raw is None:
+        return DEFAULT_MAX_UPLOAD_BYTES
+    text = str(raw).strip()
+    if not text:
+        return DEFAULT_MAX_UPLOAD_BYTES
+    try:
+        value = int(text, 10)
+    except ValueError:
+        logger.warning(
+            "Invalid %s=%r; using default unlimited (%s)",
+            ENV_MAX_UPLOAD_BYTES,
+            raw,
+            UNLIMITED_MAX_UPLOAD_BYTES,
+        )
+        return DEFAULT_MAX_UPLOAD_BYTES
+    if value == UNLIMITED_MAX_UPLOAD_BYTES:
+        return UNLIMITED_MAX_UPLOAD_BYTES
+    if value <= 0:
+        logger.warning(
+            "Non-positive %s=%r; using default unlimited (%s)",
+            ENV_MAX_UPLOAD_BYTES,
+            raw,
+            UNLIMITED_MAX_UPLOAD_BYTES,
+        )
+        return DEFAULT_MAX_UPLOAD_BYTES
+    return value
+
+
+def is_upload_unlimited(max_bytes: int) -> bool:
+    """True when upload size checks / Flask body cap should be disabled.
+    RU: True, когда проверку размера / лимит тела Flask нужно отключить.
+    """
+    return int(max_bytes) == UNLIMITED_MAX_UPLOAD_BYTES
+
+
+def format_max_upload_error(max_bytes: int) -> str:
+    """English API error for oversize uploads (UI toasts may show this as-is).
+    RU: EN-ошибка API для слишком большого файла (тост UI может показать как есть).
+    """
+    # Prefer a clean MiB label when the limit is an exact multiple of 1 MiB.
+    # RU: Чистая подпись в МиБ, если лимит кратен 1 МиБ.
+    mib = 1024 * 1024
+    if max_bytes % mib == 0:
+        return f"File too large (max {max_bytes // mib} MB)"
+    return f"File too large (max {max_bytes} bytes)"
 
 
 class SoundManagerError(Exception):
@@ -40,13 +138,22 @@ class SoundManagerError(Exception):
     RU: Доменная ошибка с сообщением, удобным для HTTP-ответа.
     """
 
-    def __init__(self, message: str, status_code: int = 400) -> None:
-        """Store message and suggested HTTP status code.
-        RU: Сохраняет сообщение и рекомендуемый HTTP-статус.
+    def __init__(
+        self,
+        message: str,
+        status_code: int = 400,
+        *,
+        code: str | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        """Store message, suggested HTTP status, optional machine code + extra JSON fields.
+        RU: Сохраняет сообщение, HTTP-статус, опциональный machine-code и extra для JSON.
         """
         super().__init__(message)
         self.message = message
         self.status_code = status_code
+        self.code = code
+        self.extra = dict(extra or {})
 
 
 class SoundManager:
@@ -58,20 +165,82 @@ class SoundManager:
         self,
         upload_dir: str | Path = "data/uploads",
         db_path: str | Path = "data/sounddeck.db",
+        max_upload_bytes: int | None = None,
     ) -> None:
         """Open (or create) the upload dir and SQLite schema.
         RU: Открывает (или создаёт) каталог загрузок и схему SQLite.
 
         Creates ``upload_dir`` and the parent directory of ``db_path`` so Docker
         volume mounts like ``/data/sounddeck.db`` work when ``/data`` is empty.
+        On open, removes orphan audio files in ``upload_dir`` with no DB row
+        (e.g. left by a hard kill mid-upload during restart — SOU-24).
+        ``max_upload_bytes`` defaults to ``resolve_max_upload_bytes()`` (env
+        ``SOUNDDECK_MAX_UPLOAD_BYTES``, else ``-1`` unlimited).
         RU: Создаёт ``upload_dir`` и родительский каталог ``db_path``, чтобы
         Docker volume вроде ``/data/sounddeck.db`` работал при пустом ``/data``.
+        При открытии удаляет сиротские аудиофайлы в ``upload_dir`` без строки БД
+        (напр. после hard kill mid-upload при restart — SOU-24).
+        ``max_upload_bytes`` по умолчанию — ``resolve_max_upload_bytes()`` (env
+        ``SOUNDDECK_MAX_UPLOAD_BYTES``, иначе ``-1`` без лимита).
         """
         self.upload_dir = Path(upload_dir)
         self.db_path = Path(db_path)
+        self.max_upload_bytes = (
+            int(max_upload_bytes)
+            if max_upload_bytes is not None
+            else resolve_max_upload_bytes()
+        )
         self.upload_dir.mkdir(parents=True, exist_ok=True)
         self._ensure_db_parent()
         self._init_db()
+        # Scrub orphans after schema is ready so SELECT filenames is valid.
+        # RU: Чистим сирот после готовности схемы, чтобы SELECT filenames был валиден.
+        self.cleanup_orphan_uploads()
+
+    def cleanup_orphan_uploads(self) -> list[str]:
+        """Delete ``upload_dir`` audio files that have no ``tracks.filename`` row.
+        RU: Удаляет аудиофайлы в ``upload_dir``, для которых нет строки ``tracks.filename``.
+
+        Only considers ``ALLOWED_EXTENSIONS`` (``.mp3`` / ``.wav`` / ``.flac`` / ``.m4a``);
+        directories, non-audio junk (e.g. ``.gitkeep``, ``README``), and files still
+        referenced by SQLite are left alone. Safe to call repeatedly (idempotent).
+        Typical cause: ``os._exit`` during ``add_track`` after ``save`` but before
+        the INSERT commits — restart then opens SoundManager and scrubs the orphan.
+        Returns the list of deleted basenames (empty when nothing to do).
+        RU: Только ``ALLOWED_EXTENSIONS`` (``.mp3`` / ``.wav`` / ``.flac`` / ``.m4a``);
+        каталоги, не-аудио (напр. ``.gitkeep``, ``README``) и файлы со строкой в
+        SQLite не трогаем. Можно вызывать повторно (идемпотентно). Типичная причина:
+        ``os._exit`` во время ``add_track`` после ``save``, но до commit INSERT —
+        при старте SoundManager подчищает сироту. Возвращает список удалённых
+        имён (пустой, если нечего делать).
+        """
+        if not self.upload_dir.is_dir():
+            return []
+        with self._connect() as conn:
+            rows = conn.execute("SELECT filename FROM tracks").fetchall()
+        known = {str(row["filename"]) for row in rows}
+        deleted: list[str] = []
+        for path in self.upload_dir.iterdir():
+            if not path.is_file():
+                continue
+            if path.suffix.lower() not in ALLOWED_EXTENSIONS:
+                continue
+            if path.name in known:
+                continue
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                # Best-effort: log and continue so startup is not blocked.
+                # RU: Best-effort: логируем и идём дальше, чтобы старт не блокировался.
+                logger.warning(
+                    "orphan upload cleanup: could not delete %s: %s",
+                    path,
+                    exc,
+                )
+                continue
+            deleted.append(path.name)
+            logger.info("orphan upload cleanup: deleted %s", path.name)
+        return deleted
 
     def _ensure_db_parent(self) -> None:
         """Create the DB parent dir; fail clearly if ``db_path`` is a directory.
@@ -114,8 +283,8 @@ class SoundManager:
         return conn
 
     def _init_db(self) -> None:
-        """Create tracks/settings tables; migrate volume onto older DBs.
-        RU: Создаёт таблицы tracks/settings; мигрирует volume на старых БД.
+        """Create tracks/settings tables; migrate volume + content_hash on older DBs.
+        RU: Создаёт таблицы tracks/settings; мигрирует volume + content_hash на старых БД.
         """
         with self._connect() as conn:
             conn.execute(
@@ -128,6 +297,7 @@ class SoundManager:
                     nickname TEXT NOT NULL,
                     tags TEXT NOT NULL DEFAULT '[]',
                     volume REAL NOT NULL DEFAULT 1.0,
+                    content_hash TEXT,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
                 """
@@ -135,6 +305,9 @@ class SoundManager:
             # Existing installs created tracks without volume — add it safely.
             # RU: Старые установки создали tracks без volume — добавляем безопасно.
             self._ensure_volume_column(conn)
+            # Content-hash uniqueness for duplicate upload detection (SOU-51).
+            # RU: Уникальность по content-hash для детекта дублей при загрузке (SOU-51).
+            self._ensure_content_hash_column(conn)
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS settings (
@@ -144,6 +317,9 @@ class SoundManager:
                 """
             )
             conn.commit()
+        # Hash existing on-disk files so re-uploads of old library audio are caught.
+        # RU: Хешируем существующие файлы на диске, чтобы ловить повторную загрузку старых.
+        self._backfill_content_hashes()
 
     def _ensure_volume_column(self, conn: sqlite3.Connection) -> None:
         """ALTER TABLE ADD volume when upgrading a pre-volume SQLite schema.
@@ -162,6 +338,116 @@ class SoundManager:
             conn.execute(
                 "ALTER TABLE tracks ADD COLUMN volume REAL NOT NULL DEFAULT 1.0"
             )
+
+    def _ensure_content_hash_column(self, conn: sqlite3.Connection) -> None:
+        """ALTER TABLE ADD content_hash + unique index when upgrading older DBs.
+        RU: ALTER TABLE ADD content_hash + уникальный индекс при апгрейде старых БД.
+
+        Idempotent. Multiple NULLs are allowed by SQLite UNIQUE until backfill runs.
+        RU: Идемпотентно. Несколько NULL допустимы в UNIQUE SQLite до backfill.
+        """
+        cols = {
+            str(row[1])
+            for row in conn.execute("PRAGMA table_info(tracks)").fetchall()
+        }
+        if "content_hash" not in cols:
+            conn.execute("ALTER TABLE tracks ADD COLUMN content_hash TEXT")
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_tracks_content_hash
+            ON tracks(content_hash)
+            WHERE content_hash IS NOT NULL
+            """
+        )
+
+    def _backfill_content_hashes(self) -> None:
+        """Compute SHA-256 for library rows missing content_hash when the file exists.
+        RU: Считает SHA-256 для строк без content_hash, если файл на диске есть.
+
+        Skips rows whose file is missing; leaves hash NULL so a later upload of
+        that audio can still be stored (orphan metadata is not treated as a hit).
+        RU: Пропускает строки без файла; hash остаётся NULL — поздняя загрузка
+        того же аудио всё ещё сохранится (осиротевшие метаданные не считаем hit).
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, filename FROM tracks
+                WHERE content_hash IS NULL OR TRIM(content_hash) = ''
+                """
+            ).fetchall()
+            for row in rows:
+                path = self.upload_dir / row["filename"]
+                if not path.is_file():
+                    continue
+                digest = self._hash_file_path(path)
+                # Ignore unique conflicts if two legacy files somehow match.
+                # RU: Игнорируем unique-конфликт, если два legacy-файла вдруг совпали.
+                try:
+                    conn.execute(
+                        "UPDATE tracks SET content_hash = ? WHERE id = ?",
+                        (digest, row["id"]),
+                    )
+                except sqlite3.IntegrityError:
+                    continue
+            conn.commit()
+
+    @staticmethod
+    def _hash_file_path(path: Path) -> str:
+        """SHA-256 hex digest of a file on disk (chunked read).
+        RU: SHA-256 hex-дайджест файла на диске (чтение чанками).
+        """
+        digest = hashlib.sha256()
+        with path.open("rb") as fh:
+            while True:
+                chunk = fh.read(HASH_CHUNK_BYTES)
+                if not chunk:
+                    break
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    @staticmethod
+    def _hash_file_storage(file_storage) -> str:
+        """SHA-256 hex digest of an upload stream; rewinds the stream afterward.
+        RU: SHA-256 hex-дайджест потока загрузки; после — rewind потока.
+        """
+        digest = hashlib.sha256()
+        stream = file_storage.stream
+        stream.seek(0)
+        while True:
+            chunk = stream.read(HASH_CHUNK_BYTES)
+            if not chunk:
+                break
+            digest.update(chunk)
+        stream.seek(0)
+        return digest.hexdigest()
+
+    def find_track_by_content_hash(self, content_hash: str) -> dict[str, Any] | None:
+        """Return the existing track for a content hash, or None.
+        RU: Возвращает существующий трек по content-hash или None.
+        """
+        digest = (content_hash or "").strip().lower()
+        if not digest:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM tracks WHERE content_hash = ?",
+                (digest,),
+            ).fetchone()
+        return self._row_to_track(row) if row else None
+
+    @staticmethod
+    def duplicate_track_message(existing: dict[str, Any]) -> str:
+        """Build the RU user-facing duplicate message, including display name when known.
+        RU: Собирает RU-сообщение о дубле с отображаемым именем, если оно известно.
+        """
+        label = (
+            str(existing.get("nickname") or existing.get("title") or "").strip()
+            or str(existing.get("originalName") or "").strip()
+        )
+        if label:
+            return f"{DUPLICATE_TRACK_ERROR_RU}: «{label}»"
+        return DUPLICATE_TRACK_ERROR_RU
 
     @staticmethod
     def clamp_volume(raw: Any) -> float:
@@ -205,6 +491,10 @@ class SoundManager:
             created_at = row["created_at"]
         except (KeyError, IndexError):
             created_at = None
+        try:
+            content_hash = row["content_hash"]
+        except (KeyError, IndexError):
+            content_hash = None
         return {
             "id": row["id"],
             "index": row["idx"],
@@ -217,6 +507,9 @@ class SoundManager:
             "url": f"/media/{row['filename']}",
             "path": str(self.upload_dir / row["filename"]),
             "createdAt": created_at,
+            # SHA-256 of audio bytes; used for duplicate upload detection.
+            # RU: SHA-256 байтов аудио; для детекта дублей при загрузке.
+            "contentHash": content_hash,
         }
 
     # Allowed sort keys for list_tracks / GET /api/tracks?sort=
@@ -252,6 +545,73 @@ class SoundManager:
                 if key and key not in seen:
                     seen[key] = text
         return sorted(seen.values(), key=lambda t: t.casefold())
+
+    @staticmethod
+    def _tokenize_for_tag_match(*parts: str | None) -> str:
+        """Join filename stem / nickname parts into a space-separated token string.
+        RU: Склеивает stem файла / никнейм в строку токенов через пробел.
+
+        Non-alphanumeric separators become spaces so `loud_sfx-meme.mp3` and tag
+        `sfx` share the same token boundary model.
+        RU: Небуквенно-цифровые разделители → пробелы, чтобы `loud_sfx-meme.mp3`
+        и тег `sfx` совпадали по границам токенов.
+        """
+        chunks: list[str] = []
+        for part in parts:
+            if part is None:
+                continue
+            text = str(part).strip()
+            if not text:
+                continue
+            tokens = _TAG_TOKEN_RE.findall(text.casefold())
+            if tokens:
+                chunks.extend(tokens)
+        return " ".join(chunks)
+
+    def suggest_tags(
+        self,
+        *,
+        filename: str | None = None,
+        nickname: str | None = None,
+    ) -> list[str]:
+        """Suggest existing library tags matching filename and/or nickname.
+        RU: Предлагает существующие теги библиотеки по совпадению с именем файла и/или никнеймом.
+
+        Case-insensitive token match against the filename stem and nickname
+        (e.g. tag `sfx` matches `loud_sfx.mp3`). Multi-word tags match a
+        contiguous token sequence. Returns canonical library spellings; never
+        invents new tags. Callers must let the user confirm before save.
+        RU: Сопоставление без учёта регистра по stem файла и никнейму
+        (например тег `sfx` → `loud_sfx.mp3`). Многословные теги — непрерывная
+        последовательность токенов. Возвращает каноническое написание из
+        библиотеки; новые теги не придумывает. Перед сохранением пользователь
+        должен подтвердить.
+        """
+        available = self.list_all_tags()
+        if not available:
+            return []
+
+        stem: str | None = None
+        if filename is not None and str(filename).strip():
+            # Use stem only — extension is never a tag signal.
+            # RU: Только stem — расширение никогда не сигнал для тега.
+            stem = Path(str(filename).strip()).stem
+
+        hay = self._tokenize_for_tag_match(stem, nickname)
+        if not hay:
+            return []
+
+        # Pad with spaces so multi-token needles match with boundaries.
+        # RU: Пробелы по краям, чтобы многотокенные иглы совпадали по границам.
+        hay_padded = f" {hay} "
+        suggested: list[str] = []
+        for tag in available:
+            needle = self._tokenize_for_tag_match(tag)
+            if not needle:
+                continue
+            if f" {needle} " in hay_padded:
+                suggested.append(tag)
+        return suggested
 
     def list_tracks(
         self,
@@ -435,9 +795,9 @@ class SoundManager:
         """Persist a clamped global loudness target (LUFS).
         RU: Сохраняет ограниченную глобальную цель громкости (LUFS).
 
-        New uploads with auto_loudness use this target immediately.
+        New uploads with global autoLoudness on use this target immediately.
         Existing tracks keep their volume until recompute_all_volumes() runs.
-        RU: Новые загрузки с auto_loudness сразу берут эту цель.
+        RU: Новые загрузки при включённом глобальном autoLoudness сразу берут эту цель.
         Существующие треки сохраняют volume, пока не вызовут recompute_all_volumes().
         """
         from loudness import clamp_target_lufs
@@ -614,12 +974,51 @@ class SoundManager:
         self.set_setting(SETTING_AUTO_FILL_TAGS, json.dumps(unique, ensure_ascii=False))
         return unique
 
-    def get_settings(self) -> dict[str, Any]:
-        """JSON-friendly app settings snapshot (LUFS + rotate + auto-fill + defaults).
-        RU: JSON-снимок настроек (LUFS + ротация + автозаполнение + defaults).
+    def get_auto_loudness(self) -> bool:
+        """Return whether new uploads auto-adjust volume to the LUFS target (default True).
+        RU: Включена ли авторегулировка volume новых загрузок под цель LUFS (по умолчанию True).
 
-        Exposed as GET /api/settings for upload checkbox, LUFS, rotator, and auto-fill UI.
-        RU: Отдаётся как GET /api/settings для checkbox загрузки, LUFS, ротатора и auto-fill UI.
+        Global setting (SOU-55) — not a per-track flag and not a per-upload form field.
+        Corrupt/missing settings rows fall back to DEFAULT_AUTO_LOUDNESS.
+        RU: Глобальная настройка (SOU-55) — не флаг трека и не поле формы загрузки.
+        Битые/пустые settings → DEFAULT_AUTO_LOUDNESS.
+        """
+        raw = self.get_setting(SETTING_AUTO_LOUDNESS)
+        if raw is None or str(raw).strip() == "":
+            return DEFAULT_AUTO_LOUDNESS
+        return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+    def set_auto_loudness(self, raw: Any) -> bool:
+        """Persist the global upload auto-loudness toggle (SOU-55).
+        RU: Сохраняет глобальный переключатель авторегулировки при загрузке (SOU-55).
+
+        Accepts bool or common truthy/falsey strings (1/true/yes/on vs 0/false/no/off).
+        RU: Принимает bool или обычные truthy/falsey строки.
+        """
+        if isinstance(raw, bool):
+            value = raw
+        elif raw is None:
+            value = DEFAULT_AUTO_LOUDNESS
+        else:
+            text = str(raw).strip().lower()
+            if text in {"1", "true", "yes", "on"}:
+                value = True
+            elif text in {"0", "false", "no", "off", ""}:
+                value = False
+            else:
+                raise SoundManagerError(
+                    "autoLoudness must be a boolean",
+                    400,
+                )
+        self.set_setting(SETTING_AUTO_LOUDNESS, "1" if value else "0")
+        return value
+
+    def get_settings(self) -> dict[str, Any]:
+        """JSON-friendly app settings snapshot (LUFS + rotate + auto-fill + autoLoudness + defaults).
+        RU: JSON-снимок настроек (LUFS + ротация + автозаполнение + autoLoudness + defaults).
+
+        Exposed as GET /api/settings for LUFS, rotator, auto-fill, and global auto-loudness UI.
+        RU: Отдаётся как GET /api/settings для LUFS, ротатора, auto-fill и глобальной авторегулировки.
         """
         from loudness import (
             DEFAULT_TARGET_LUFS,
@@ -632,6 +1031,9 @@ class SoundManager:
             "backgroundRotateSeconds": self.get_background_rotate_seconds(),
             "autoFillQueue": self.get_auto_fill_queue(),
             "autoFillTags": self.get_auto_fill_tags(),
+            # Global (SOU-55): applies to every new upload; not per-track.
+            # RU: Глобально (SOU-55): для каждой новой загрузки; не per-track.
+            "autoLoudness": self.get_auto_loudness(),
             "defaults": {
                 "targetLufs": DEFAULT_TARGET_LUFS,
                 "minTargetLufs": MIN_TARGET_LUFS,
@@ -639,9 +1041,7 @@ class SoundManager:
                 "backgroundRotateSeconds": DEFAULT_BACKGROUND_ROTATE_SECONDS,
                 "minBackgroundRotateSeconds": MIN_BACKGROUND_ROTATE_SECONDS,
                 "maxBackgroundRotateSeconds": MAX_BACKGROUND_ROTATE_SECONDS,
-                # Upload checkbox defaults ON — most meme/sfx packs vary wildly.
-                # RU: Чекбокс загрузки по умолчанию ВКЛ — громкость мемов/sfx сильно гуляет.
-                "autoLoudnessOnUpload": True,
+                "autoLoudness": DEFAULT_AUTO_LOUDNESS,
                 "autoFillQueue": DEFAULT_AUTO_FILL_QUEUE,
             },
         }
@@ -651,16 +1051,14 @@ class SoundManager:
         file_storage,
         nickname: str | None = None,
         tags: list[str] | None = None,
-        *,
-        auto_loudness: bool = False,
     ) -> dict[str, Any]:
         """Validate, save, and register a new uploaded audio file.
         RU: Проверяет, сохраняет и регистрирует новый загруженный аудиофайл.
 
-        When auto_loudness is True, measure integrated LUFS and set volume so
-        playback gain matches the global target (file is not re-encoded).
-        RU: При auto_loudness=True измеряет LUFS и ставит volume под глобальную
-        цель (файл не перекодируется).
+        When the global ``autoLoudness`` setting is on, measure integrated LUFS and
+        set volume so playback gain matches the global target (file is not re-encoded).
+        RU: Если глобальный ``autoLoudness`` включён, измеряет LUFS и ставит volume
+        под глобальную цель (файл не перекодируется).
         """
         if file_storage is None or not getattr(file_storage, "filename", None):
             raise SoundManagerError("No file provided", 400)
@@ -673,16 +1071,46 @@ class SoundManager:
                 400,
             )
 
-        # Bound size when stream supports seeking.
-        # RU: Ограничиваем размер, если поток поддерживает seek.
+        # Bound size when stream supports seeking (skipped when unlimited / -1).
+        # RU: Ограничиваем размер при seek (пропуск при unlimited / -1).
+        if not is_upload_unlimited(self.max_upload_bytes):
+            try:
+                file_storage.stream.seek(0, 2)
+                size = file_storage.stream.tell()
+                file_storage.stream.seek(0)
+                if size > self.max_upload_bytes:
+                    raise SoundManagerError(
+                        format_max_upload_error(self.max_upload_bytes),
+                        400,
+                    )
+            except (OSError, AttributeError):
+                pass
+
+        # Reject byte-identical uploads before writing a second copy to disk.
+        # RU: Отклоняем байт-идентичные загрузки до записи второй копии на диск.
         try:
-            file_storage.stream.seek(0, 2)
-            size = file_storage.stream.tell()
-            file_storage.stream.seek(0)
-            if size > MAX_UPLOAD_BYTES:
-                raise SoundManagerError("File too large (max 50 MB)", 400)
-        except (OSError, AttributeError):
-            pass
+            content_hash = self._hash_file_storage(file_storage)
+        except Exception as exc:  # noqa: BLE001
+            raise SoundManagerError(f"Failed to read file: {exc}", 400) from exc
+
+        existing = self.find_track_by_content_hash(content_hash)
+        if existing is not None:
+            raise SoundManagerError(
+                self.duplicate_track_message(existing),
+                409,
+                code=DUPLICATE_TRACK_CODE,
+                extra={
+                    "existingTrack": {
+                        "id": existing["id"],
+                        "nickname": existing.get("nickname"),
+                        "title": existing.get("title"),
+                        "originalName": existing.get("originalName"),
+                        "filename": existing.get("filename"),
+                        "url": existing.get("url"),
+                        "contentHash": existing.get("contentHash"),
+                    }
+                },
+            )
 
         track_id = uuid.uuid4().hex
         filename = f"{track_id}{suffix}"
@@ -696,7 +1124,7 @@ class SoundManager:
         except Exception as exc:  # noqa: BLE001
             raise SoundManagerError(f"Failed to save file: {exc}", 500) from exc
 
-        if auto_loudness:
+        if self.get_auto_loudness():
             # Prefer writing volume over re-encoding; failures keep default 1.0.
             # RU: Предпочитаем писать volume вместо перекодирования; сбой → 1.0.
             from loudness import suggest_volume_for_file
@@ -708,24 +1136,57 @@ class SoundManager:
         try:
             with self._connect() as conn:
                 idx = self._next_index(conn)
-                conn.execute(
-                    """
-                    INSERT INTO tracks (
-                        id, idx, filename, original_name, nickname, tags, volume
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO tracks (
+                            id, idx, filename, original_name, nickname, tags, volume,
+                            content_hash
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            track_id,
+                            idx,
+                            filename,
+                            original_name,
+                            display_name,
+                            json.dumps(tag_list, ensure_ascii=False),
+                            volume,
+                            content_hash,
+                        ),
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        track_id,
-                        idx,
-                        filename,
-                        original_name,
-                        display_name,
-                        json.dumps(tag_list, ensure_ascii=False),
-                        volume,
-                    ),
-                )
-                conn.commit()
+                    conn.commit()
+                except sqlite3.IntegrityError as exc:
+                    # Race: another upload with the same hash committed first.
+                    # RU: Гонка: другая загрузка с тем же hash уже закоммичена.
+                    conn.rollback()
+                    raced = self.find_track_by_content_hash(content_hash)
+                    if raced is not None:
+                        raise SoundManagerError(
+                            self.duplicate_track_message(raced),
+                            409,
+                            code=DUPLICATE_TRACK_CODE,
+                            extra={
+                                "existingTrack": {
+                                    "id": raced["id"],
+                                    "nickname": raced.get("nickname"),
+                                    "title": raced.get("title"),
+                                    "originalName": raced.get("originalName"),
+                                    "filename": raced.get("filename"),
+                                    "url": raced.get("url"),
+                                    "contentHash": raced.get("contentHash"),
+                                }
+                            },
+                        ) from exc
+                    raise SoundManagerError(
+                        f"Failed to save track metadata: {exc}",
+                        500,
+                    ) from exc
+        except SoundManagerError:
+            if dest.exists():
+                dest.unlink(missing_ok=True)
+            raise
         except Exception:
             if dest.exists():
                 dest.unlink(missing_ok=True)
@@ -773,13 +1234,93 @@ class SoundManager:
         assert track is not None
         return track
 
+    @staticmethod
+    def _normalize_tag_list(tags: list[str] | None) -> list[str]:
+        """Strip empties and de-dupe tags case-insensitively (first spelling wins).
+        RU: Убирает пустые и дубли тегов без учёта регистра (первая форма побеждает).
+        """
+        unique: list[str] = []
+        seen: set[str] = set()
+        for raw in tags or []:
+            text = str(raw).strip()
+            if not text:
+                continue
+            fold = text.casefold()
+            if fold in seen:
+                continue
+            seen.add(fold)
+            unique.append(text)
+        return unique
+
+    def add_tags(self, track_id: str, tags: list[str] | None) -> dict[str, Any]:
+        """Merge tags onto a track (union; case-insensitive; existing spelling kept).
+        RU: Добавляет теги к треку (объединение; без учёта регистра; старое написание сохраняется).
+
+        Empty input leaves tags unchanged. Missing track → SoundManagerError 404.
+        RU: Пустой ввод не меняет теги. Нет трека → SoundManagerError 404.
+        """
+        track = self.get_track(track_id)
+        if track is None:
+            raise SoundManagerError("Track not found", 404)
+        incoming = self._normalize_tag_list(tags)
+        if not incoming:
+            return track
+        existing = [str(t).strip() for t in (track.get("tags") or []) if str(t).strip()]
+        fold_seen = {t.casefold() for t in existing}
+        merged = list(existing)
+        for tag in incoming:
+            fold = tag.casefold()
+            if fold in fold_seen:
+                continue
+            fold_seen.add(fold)
+            merged.append(tag)
+        return self.update_tags(track_id, merged)
+
+    def update_tags_bulk(
+        self,
+        track_ids: list[str],
+        tags: list[str] | None,
+        *,
+        mode: str = "replace",
+    ) -> list[dict[str, Any]]:
+        """Bulk add or replace tags for many track ids (SOU-33).
+        RU: Пакетное добавление или замена тегов для многих id (SOU-33).
+
+        ``mode`` is ``replace`` (set exact list) or ``add`` (union merge).
+        Validates every id exists before writing; first missing → 404 (no partial write).
+        RU: ``mode`` — ``replace`` (точный список) или ``add`` (объединение).
+        Проверяет все id до записи; первый отсутствующий → 404 (без частичной записи).
+        """
+        mode_key = (mode or "replace").strip().lower()
+        if mode_key not in {"add", "replace"}:
+            raise SoundManagerError("mode must be 'add' or 'replace'", 400)
+        ids = [str(t).strip() for t in track_ids if str(t).strip()]
+        if not ids:
+            raise SoundManagerError("trackIds is required", 400)
+        # Fail closed: resolve all tracks first so we never half-apply.
+        # RU: Fail-closed: сначала резолвим все треки, чтобы не применить наполовину.
+        resolved: list[dict[str, Any]] = []
+        for track_id in ids:
+            track = self.get_track(track_id)
+            if track is None:
+                raise SoundManagerError(f"Track not found: {track_id}", 404)
+            resolved.append(track)
+        tag_list = self._normalize_tag_list(tags)
+        updated: list[dict[str, Any]] = []
+        for track in resolved:
+            if mode_key == "add":
+                updated.append(self.add_tags(track["id"], tag_list))
+            else:
+                updated.append(self.update_tags(track["id"], tag_list))
+        return updated
+
     def update_volume(self, track_id: str, volume: Any) -> dict[str, Any]:
         """Set per-track playback volume (clamped 0.0–2.0).
         RU: Задаёт громкость трека (ограничение 0.0–2.0).
 
-        Used by the UI slider and by upload auto_loudness after measurement.
+        Used by the UI slider and by global upload autoLoudness after measurement.
         Does not change audio bytes on disk — gain is applied at play time.
-        RU: Используется слайдером UI и auto_loudness после измерения.
+        RU: Используется слайдером UI и глобальным autoLoudness после измерения.
         Байты файла не меняет — gain применяется при воспроизведении.
         """
         clamped = self.clamp_volume(volume)

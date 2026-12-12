@@ -63,6 +63,33 @@ def test_asktext_modal_markup_and_handlers(flask_client):
     assert "function clampVolume" in html
 
 
+def test_upload_tag_suggestions_contract_in_index(flask_client):
+    """Upload form exposes suggest-tags chips that require click-to-accept (SOU-34).
+    RU: Форма загрузки показывает чипы suggest-tags с подтверждением кликом (SOU-34).
+    """
+    html = _html(flask_client)
+
+    assert 'id="tag-suggest"' in html
+    assert 'id="tag-suggest-chips"' in html
+    assert 'id="btn-suggest-apply-all"' in html
+    assert "Предложенные теги" in html
+    assert "Добавить все" in html
+
+    assert "function refreshUploadTagSuggestions" in html
+    assert "function acceptSuggestedTag" in html
+    assert "function renderUploadTagSuggestions" in html
+    assert "/api/tracks/suggest-tags" in html
+    # Suggestions stay out of the tags field until the user accepts a chip / apply-all.
+    # RU: Подсказки не попадают в поле тегов, пока пользователь не примет чип / «Добавить все».
+    assert "acceptSuggestedTag(tag)" in html
+    assert "btnSuggestApplyAll.addEventListener" in html
+    # File + nickname drive refreshes; successful upload clears suggestions.
+    # RU: Файл + никнейм обновляют подсказки; успешная загрузка их сбрасывает.
+    assert 'uploadFileInput.addEventListener("change"' in html
+    assert "scheduleUploadTagSuggestions" in html
+    assert "renderUploadTagSuggestions([])" in html
+
+
 def test_api_helper_merges_json_content_type_header(flask_client):
     """Frontend api() helper keeps Content-Type when merging headers.
     RU: Хелпер api() сохраняет Content-Type при слиянии заголовков.
@@ -88,6 +115,36 @@ def test_now_playing_progress_helpers_in_index(flask_client):
     assert "durationSec" in html
 
 
+def test_upload_progress_bar_contract_in_index(flask_client):
+    """Index upload form shows byte progress (XHR onprogress) then a processing stage.
+    RU: Форма загрузки показывает прогресс байтов (XHR onprogress), затем этап обработки.
+    """
+    html = _html(flask_client)
+
+    assert 'id="upload-form"' in html
+    assert 'id="upload-progress"' in html
+    assert 'id="upload-progress-bar"' in html
+    assert 'id="upload-progress-label"' in html
+    # Share #btn-upload with disk-free disable (SOU-22); do not invent a second submit id.
+    # RU: Делим #btn-upload с отключением disk-free (SOU-22); второй id submit не заводим.
+    assert 'id="btn-upload"' in html
+    assert "function setUploadProgress" in html
+    assert "function uploadTrackWithProgress" in html
+    # Byte % via XHR upload.onprogress; fetch cannot report upload progress.
+    # RU: % байтов через XHR upload.onprogress; fetch не умеет прогресс загрузки.
+    assert "xhr.upload.onprogress" in html
+    assert 'onProgress({ phase: "processing" })' in html or "phase: \"processing\"" in html
+    assert "Обработка…" in html
+    assert "Загрузка…" in html
+    # Submit uses the XHR helper, not bare fetch/api for multipart create.
+    # RU: Submit идёт через XHR-хелпер, не через голый fetch/api для multipart create.
+    assert "uploadTrackWithProgress(fd" in html
+    assert re.search(
+        r'upload-form[\s\S]*?uploadTrackWithProgress',
+        html,
+    ) or "await uploadTrackWithProgress" in html
+
+
 def test_patch_tags_and_nickname_api_contract(flask_client):
     """PATCH nickname/tags (incl. invalid tags and missing track) via API.
     RU: PATCH никнейма/тегов (включая невалидные теги и отсутствующий трек) через API.
@@ -95,7 +152,7 @@ def test_patch_tags_and_nickname_api_contract(flask_client):
     created = flask_client.post(
         "/api/tracks",
         data={
-            "file": (io.BytesIO(make_wav_bytes()), "tone.wav"),
+            "file": (io.BytesIO(make_wav_bytes(seed="tone.wav")), "tone.wav"),
             "nickname": "ModalTrack",
             "tags": "seed",
         },
@@ -155,7 +212,7 @@ def live_app_url(tmp_library):
         res = client.post(
             "/api/tracks",
             data={
-                "file": (io.BytesIO(make_wav_bytes()), "live.wav"),
+                "file": (io.BytesIO(make_wav_bytes(seed="live.wav")), "live.wav"),
                 "nickname": "LiveSeed",
                 "tags": "old",
             },

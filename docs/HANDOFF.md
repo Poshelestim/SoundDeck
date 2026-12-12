@@ -34,8 +34,8 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 | Auto-join when humans present (SOU-20) | **Queued** — pairs with existing auto-leave |
 | Discord OAuth (SOU-4 / issue #3) | **Queued** — deferred |
 | Docker / install (SOU-7 / issue #6) | **Done** — Dockerfile + compose + GHCR + entrypoint (SOU-44/46) |
-| uv layout + minimal Docker image | **Done** — branch `uv-migration`: pyproject/uv.lock; alpine 3.14 image (~200–260 MB vs 880 MB); entrypoint guards |
-| Data folder layout (SOU-47) | **In PR** — defaults `data/sounddeck.db`, `data/uploads/`, `data/backgrounds/`; keep `SOUNDDECK_*`; migrate script |
+| uv layout + minimal Docker image | **Done** — pyproject/uv.lock; alpine 3.14 image (~200–260 MB vs 880 MB); entrypoint guards |
+| Data folder layout (SOU-47) | **Done** — defaults `data/sounddeck.db`, `data/uploads/`, `data/backgrounds/`; keep `SOUNDDECK_*`; migrate script |
 | README polish (SOU-8 / issue #7) | **Queued** |
 | Тесты | **Актуальны** through Docker/data-layout (`test_docker_paths`, `test_data_layout`, …); Selenium UI test often **skipped** in cloud CI |
 
@@ -50,17 +50,20 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 | Файл | Роль |
 |------|------|
 | `app.py` | Flask app, JSON API, delete/rename/queue/discord/volume/settings/random/filter routes |
+| `docs/API.md` | REST API reference (pagination, suggest-tags, disk, restart, self-deaf, duplicate, upload limits, global autoLoudness, multi-select batch) |
 | `sound_manager.py` | SQLite tracks, upload/rename/tags/volume, tag filter + sort, loudness recompute hooks, unlink-before-commit delete |
 | `queue_service.py` | In-memory queue + nowPlaying; title/volume updates; progress fields; idle notify coalesce for pump |
 | `bot.py` | DiscordBotService: join/play/skip/stop, auto-leave empty VC, volume via PCM transform, duration probe at play, `_schedule_pump` coalesce, `release_current_for_delete`, `_ensure_opus`, FFmpeg `-nostdin`/`-vn` |
-| `loudness.py` | FFmpeg loudnorm / LUFS helpers; upload auto-adjust; batch recompute |
+| `loudness.py` | FFmpeg loudnorm / LUFS helpers; global upload autoLoudness (settings); batch recompute |
 | `media_duration.py` | ffprobe duration probe for now-playing elapsed/total |
 | `templates/index.html` | UI: library filter/sort chips, volume/LUFS, random, queue, askText modal, ▶ preview vs «В очередь», now-playing time |
 | `tests/` | `test_api`, `test_bot`, `test_queue_service`, `test_sound_manager`, `test_loudness`, `test_media_duration`, `test_four_bugs`, `test_ui_tags_modal` |
 | `pyproject.toml`, `uv.lock`, `.env.example`, `README.md` | deps (`davey>=0.1.7,<0.2`) + pytest/ruff config / docs |
 | `data/` | Default local SQLite + uploads + backgrounds (SOU-47); Compose mounts `./data` → `/data` |
 | `scripts/migrate_to_data_dir.py` | One-shot move from legacy root `uploads/` / `backgrounds/` / `sounddeck.db` |
-| `Dockerfile`, `docker-compose.yml`, `docker-entrypoint.sh` | Image (uv + python 3.14 alpine, apk ffmpeg) + preferred data-dir volume + `SOUNDDECK_*` |
+| `scripts/run_watchdog.py`, `restart_control.py` | SOU-24: watchdog relaunch + localhost `/api/system/restart` (queue clears) |
+| `sound_manager.cleanup_orphan_uploads` | SOU-24: on open, delete `uploads/` audio with no DB row (mid-upload kill) |
+| `Dockerfile`, `docker-compose.yml`, `docker-entrypoint.sh` | Image (uv + python 3.14 alpine, apk ffmpeg) + preferred data-dir volume + `SOUNDDECK_*` + watchdog arm |
 
 Store (не в git): plan, preferences, test inventory, handoff source in Cursor Project store. This file is the repo mirror.
 
@@ -74,24 +77,30 @@ Store (не в git): plan, preferences, test inventory, handoff source in Cursor
 - **RAM / Task storm (PR #11):** empty-queue pump no longer schedules unbounded `create_task` loops; skip queue notify when nowPlaying already clear; `_pump_scheduled` coalesce — fixes RAM balloon on idle VC.
 - **Auto-leave empty VC (PR #12):** debounce Leave on `voice_state_update` and after join when no humans remain (bots-only); avoids mid-move false leaves.
 - **Volume / LUFS (PR #13):** per-track volume in SQLite/API/UI/Discord PCM; upload loudness auto-adjust + global target LUFS (−50..0) + batch «Пересчитать все»; `loudness.py`.
+- **Global autoLoudness (SOU-55):** `autoLoudness` is a SQLite settings toggle (default ON), not per-upload/per-track; PATCH `/api/settings`; upload form checkbox removed.
 - **Random enqueue (PR #14):** «Случайный» API + UI button to enqueue a random library track.
 - **Sort / tag filter (PR #15):** library tag filter chips + sort options; random enqueue respects selected tag filter.
 - **Now-playing duration (PR #16):** ffprobe duration at Discord play start (`media_duration.py`); progress on queue/Discord status APIs; elapsed/total in UI.
 - **Data folder layout (SOU-47):** local defaults `data/sounddeck.db`, `data/uploads/`, `data/backgrounds/` (align with Docker `./data`); keep `SOUNDDECK_*` overrides; `scripts/migrate_to_data_dir.py` for old root paths.
 - **uv layout + minimal image (`uv-migration`):** `pyproject.toml` + `uv.lock` replace `requirements.txt`/`pytest.ini`; Dockerfile builder `uv:python3.14-alpine` + runtime `python:3.14-alpine` with apk ffmpeg/opus/libsodium (image ~200–260 MB vs 880 MB); entrypoint write/db-dir guards; `tests/` excluded from image.
+- **Duplicate upload hash (SOU-51):** SHA-256 `content_hash`; identical bytes → `409` `duplicate_track`.
+- **Hard limits docs + upload env (SOU-53):** README table; `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited; positive = byte cap) for Flask + SoundManager.
 - **Local Discord setup (SOU-2):** Developer Portal bot created; token in local `.env` (not committed); FFmpeg installed; bot online.
+
+**Hard limits (see README):** upload default **unlimited** (`-1`; optional positive cap e.g. 50 MiB); formats `.mp3/.wav/.flac/.m4a`; disk guard **1 GiB** free; queue pending **15**; volume **0–200%**; LUFS default **−16** (−50…0); duplicate SHA-256; auto-fill **off**.
+
+**REST API:** [`docs/API.md`](API.md) — tracks pagination (`page`/`limit`), `GET /api/tracks/suggest-tags`, `GET /api/disk`, `POST /api/system/restart`, `POST /api/discord/self-deaf`, upload duplicate/limits, global `autoLoudness`, multi-select `POST /api/queue/batch` + `POST /api/tracks/bulk-tags`.
 
 ---
 
 ## 5. Как запустить / How to run
 
-1. **venv** — `python -m venv .venv`
-2. **Activate** — Windows: `.venv\Scripts\activate`; Unix: `source .venv/bin/activate`
-3. **Deps / Зависимости** — `uv sync` (создаёт `.venv` из `uv.lock`; установка uv: Windows `winget install --id=astral-sh.uv -e`, Linux installer-скрипт)
-4. **Env** — `cp .env.example .env`; set `DISCORD_TOKEN` (and optional guild/channel defaults). Do not commit `.env` / secrets.
-5. **Run / Запуск** — `uv run python app.py`; open `http://127.0.0.1:5000`. Needs **Python 3.10+**, **FFmpeg on PATH**, bot **Connect + Speak**. Without `DISCORD_TOKEN`, library + queue UI still work; Discord controls stay disabled. Data defaults under `data/` (override via `SOUNDDECK_*`). Legacy root → `python scripts/migrate_to_data_dir.py`.
-6. **Tests / Тесты** — `uv run pytest -q` (hermetic; Discord mocked). Details: repo `README.md`.
-7. **Windows agent-shell FFmpeg PATH** — Discord can be **ready** but play fails with `ffmpeg was not found` after a restart from an agent shell.
+1. **uv** — install once (Windows: `winget install --id=astral-sh.uv -e`; Linux: installer script). `uv sync` creates `.venv` from `uv.lock` (no separate activate needed for `uv run`).
+2. **Deps / Зависимости** — `uv sync`
+3. **Env** — `cp .env.example .env`; set `DISCORD_TOKEN` (and optional guild/channel defaults). Optional: `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` = unlimited; positive = byte cap). Do not commit `.env` / secrets.
+4. **Run / Запуск** — prefer `uv run python scripts/run_watchdog.py` (SOU-24 UI restart); or `uv run python app.py`; open `http://127.0.0.1:5000`. Needs **Python 3.10+**, **FFmpeg on PATH**, bot **Connect + Speak**. Without `DISCORD_TOKEN`, library + queue UI still work; Discord controls stay disabled. Data defaults under `data/` (override via `SOUNDDECK_*`). Legacy root → `uv run python scripts/migrate_to_data_dir.py`. Restart: `POST /api/system/restart` + Compose `SOUNDDECK_WATCHDOG=1` / `restart: unless-stopped`; in-memory queue clears.
+5. **Tests / Тесты** — `uv run pytest -q` (hermetic; Discord mocked). Details: repo `README.md`.
+6. **Windows agent-shell FFmpeg PATH** — Discord can be **ready** but play fails with `ffmpeg was not found` after a restart from an agent shell.
    - **Symptom / Симптом:** bot online / API `ready`, enqueue/play → `ClientException: ffmpeg was not found`.
    - **Cause / Причина:** WinGet FFmpeg is on the *user* PATH; agent shells often omit user PATH entries.
    - **Path / Путь (this machine):** `C:\Users\nikit\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.1-full_build\bin`

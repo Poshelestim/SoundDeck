@@ -37,6 +37,9 @@ services:
       DISCORD_VOICE_CHANNEL_ID: ${DISCORD_VOICE_CHANNEL_ID:-}
       FLASK_HOST: "0.0.0.0"
       FLASK_PORT: "5000"
+      # Arm POST /api/system/restart; Compose ``restart: unless-stopped`` relaunches (SOU-24).
+      # RU: Вооружает POST /api/system/restart; Compose ``restart: unless-stopped`` поднимает снова (SOU-24).
+      SOUNDDECK_WATCHDOG: "1"
       # Single data dir — entrypoint + app mkdir parents as needed.
       # RU: Один data-каталог — entrypoint + app создают parent при необходимости.
       SOUNDDECK_UPLOAD_DIR: /data/uploads

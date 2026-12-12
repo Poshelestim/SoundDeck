@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from sound_manager import SoundManagerError
+from tests.helpers import make_wav_bytes
 
 
 def test_add_list_and_stable_id(sound_manager, wav_file_storage):
@@ -95,6 +96,48 @@ def test_update_tags(sound_manager, sample_track):
     """
     updated = sound_manager.update_tags(sample_track["id"], ["a", "b"])
     assert updated["tags"] == ["a", "b"]
+
+
+def test_add_tags_merges_case_insensitively(sound_manager, sample_track):
+    """add_tags unions new tags without duplicating case variants.
+    RU: add_tags объединяет теги без дублей вариантов регистра.
+    """
+    sound_manager.update_tags(sample_track["id"], ["Sfx", "meme"])
+    updated = sound_manager.add_tags(sample_track["id"], ["sfx", "live", "LIVE"])
+    assert updated["tags"] == ["Sfx", "meme", "live"]
+
+
+def test_update_tags_bulk_add_and_replace(sound_manager, wav_file_storage):
+    """update_tags_bulk add/replace many tracks; missing id fails closed.
+    RU: update_tags_bulk add/replace многих треков; нет id — fail-closed.
+    """
+    a = sound_manager.add_track(wav_file_storage("a.wav"), nickname="A", tags=["sfx"])
+    b = sound_manager.add_track(wav_file_storage("b.wav"), nickname="B", tags=["meme"])
+
+    with pytest.raises(SoundManagerError) as exc:
+        sound_manager.update_tags_bulk([a["id"], "missing"], ["x"], mode="add")
+    assert exc.value.status_code == 404
+    assert sound_manager.get_track(a["id"])["tags"] == ["sfx"]
+
+    with pytest.raises(SoundManagerError) as bad_mode:
+        sound_manager.update_tags_bulk([a["id"]], ["x"], mode="merge")
+    assert bad_mode.value.status_code == 400
+
+    added = sound_manager.update_tags_bulk(
+        [a["id"], b["id"]],
+        ["live", "SFX"],
+        mode="add",
+    )
+    by_id = {t["id"]: t for t in added}
+    assert by_id[a["id"]]["tags"] == ["sfx", "live"]
+    assert by_id[b["id"]]["tags"] == ["meme", "live", "SFX"]
+
+    replaced = sound_manager.update_tags_bulk(
+        [a["id"], b["id"]],
+        ["pack"],
+        mode="replace",
+    )
+    assert all(t["tags"] == ["pack"] for t in replaced)
 
 
 def test_update_volume_clamps_and_persists(sound_manager, sample_track):
@@ -232,6 +275,225 @@ def test_reject_unsupported_extension(sound_manager, wav_file_storage):
     assert exc.value.status_code == 400
 
 
+def test_resolve_max_upload_bytes_default_and_env(monkeypatch):
+    """SOUNDDECK_MAX_UPLOAD_BYTES: default -1 unlimited; positive = cap; junk → default.
+    RU: SOUNDDECK_MAX_UPLOAD_BYTES: default -1 unlimited; положительное = потолок; мусор → default.
+    """
+    from sound_manager import (
+        DEFAULT_MAX_UPLOAD_BYTES,
+        ENV_MAX_UPLOAD_BYTES,
+        EXAMPLE_MAX_UPLOAD_BYTES,
+        UNLIMITED_MAX_UPLOAD_BYTES,
+        format_max_upload_error,
+        is_upload_unlimited,
+        resolve_max_upload_bytes,
+    )
+
+    assert UNLIMITED_MAX_UPLOAD_BYTES == -1
+    assert DEFAULT_MAX_UPLOAD_BYTES == UNLIMITED_MAX_UPLOAD_BYTES
+    assert EXAMPLE_MAX_UPLOAD_BYTES == 50 * 1024 * 1024
+    monkeypatch.delenv(ENV_MAX_UPLOAD_BYTES, raising=False)
+    assert resolve_max_upload_bytes() == UNLIMITED_MAX_UPLOAD_BYTES
+    assert resolve_max_upload_bytes("") == UNLIMITED_MAX_UPLOAD_BYTES
+    assert resolve_max_upload_bytes("   ") == UNLIMITED_MAX_UPLOAD_BYTES
+    assert resolve_max_upload_bytes("not-a-number") == UNLIMITED_MAX_UPLOAD_BYTES
+    assert resolve_max_upload_bytes("0") == UNLIMITED_MAX_UPLOAD_BYTES
+    assert resolve_max_upload_bytes("-2") == UNLIMITED_MAX_UPLOAD_BYTES
+    assert resolve_max_upload_bytes("-1") == UNLIMITED_MAX_UPLOAD_BYTES
+    assert is_upload_unlimited(UNLIMITED_MAX_UPLOAD_BYTES)
+    assert is_upload_unlimited(DEFAULT_MAX_UPLOAD_BYTES)
+    assert not is_upload_unlimited(EXAMPLE_MAX_UPLOAD_BYTES)
+    assert resolve_max_upload_bytes("10485760") == 10 * 1024 * 1024
+    monkeypatch.setenv(ENV_MAX_UPLOAD_BYTES, "2097152")
+    assert resolve_max_upload_bytes() == 2 * 1024 * 1024
+    monkeypatch.setenv(ENV_MAX_UPLOAD_BYTES, "-1")
+    assert resolve_max_upload_bytes() == UNLIMITED_MAX_UPLOAD_BYTES
+    assert "2 MB" in format_max_upload_error(2 * 1024 * 1024)
+    assert "50 MB" in format_max_upload_error(EXAMPLE_MAX_UPLOAD_BYTES)
+
+
+def test_add_track_rejects_oversize(tmp_library, wav_file_storage):
+    """Uploads larger than max_upload_bytes are rejected with a clear EN message.
+    RU: Загрузки больше max_upload_bytes отклоняются с понятным EN-сообщением.
+    """
+    import io
+
+    from sound_manager import SoundManager, format_max_upload_error
+    from werkzeug.datastructures import FileStorage
+
+    upload_dir, db_path, _bg = tmp_library
+    # Tiny limit so a normal WAV fixture is already oversize.
+    # RU: Крошечный лимит, чтобы обычный WAV-фикстур уже был слишком большим.
+    manager = SoundManager(
+        upload_dir=upload_dir,
+        db_path=db_path,
+        max_upload_bytes=64,
+    )
+    payload = make_wav_bytes(seed="oversize")
+    assert len(payload) > 64
+    storage = FileStorage(
+        stream=io.BytesIO(payload),
+        filename="big.wav",
+        content_type="audio/wav",
+    )
+    with pytest.raises(SoundManagerError) as exc:
+        manager.add_track(storage, nickname="Big")
+    assert exc.value.status_code == 400
+    assert exc.value.message == format_max_upload_error(64)
+    assert manager.list_tracks() == []
+
+
+def test_add_track_unlimited_skips_size_check(tmp_library, wav_file_storage):
+    """max_upload_bytes=-1 skips the SoundManager size gate (still hashes/saves).
+    RU: max_upload_bytes=-1 пропускает size-gate SoundManager (hash/save как обычно).
+    """
+    from sound_manager import UNLIMITED_MAX_UPLOAD_BYTES, SoundManager
+
+    upload_dir, db_path, _bg = tmp_library
+    manager = SoundManager(
+        upload_dir=upload_dir,
+        db_path=db_path,
+        max_upload_bytes=UNLIMITED_MAX_UPLOAD_BYTES,
+    )
+    # Would fail under a tiny positive cap; unlimited must accept.
+    # RU: Под крошечным положительным лимитом упало бы; unlimited должен принять.
+    track = manager.add_track(wav_file_storage("free.wav"), nickname="Free")
+    assert track["id"]
+    assert len(manager.list_tracks()) == 1
+
+
+def test_create_app_honors_max_upload_env(tmp_library, monkeypatch):
+    """create_app wires SOUNDDECK_MAX_UPLOAD_BYTES into Flask + SoundManager.
+    RU: create_app прокидывает SOUNDDECK_MAX_UPLOAD_BYTES в Flask + SoundManager.
+    """
+    import app as app_module
+    from sound_manager import ENV_MAX_UPLOAD_BYTES, UNLIMITED_MAX_UPLOAD_BYTES
+
+    upload_dir, db_path, backgrounds_dir = tmp_library
+    monkeypatch.delenv(ENV_MAX_UPLOAD_BYTES, raising=False)
+    default_app = app_module.create_app(
+        upload_dir=upload_dir,
+        db_path=db_path,
+        backgrounds_dir=backgrounds_dir,
+        start_bot=False,
+    )
+    assert default_app.config["MAX_CONTENT_LENGTH"] is None
+    assert app_module.sounds.max_upload_bytes == UNLIMITED_MAX_UPLOAD_BYTES
+
+    monkeypatch.setenv(ENV_MAX_UPLOAD_BYTES, "3145728")
+    flask_app = app_module.create_app(
+        upload_dir=upload_dir,
+        db_path=db_path,
+        backgrounds_dir=backgrounds_dir,
+        start_bot=False,
+    )
+    assert flask_app.config["MAX_CONTENT_LENGTH"] == 3 * 1024 * 1024
+    assert app_module.sounds.max_upload_bytes == 3 * 1024 * 1024
+
+    monkeypatch.setenv(ENV_MAX_UPLOAD_BYTES, "-1")
+    unlimited_app = app_module.create_app(
+        upload_dir=upload_dir,
+        db_path=db_path,
+        backgrounds_dir=backgrounds_dir,
+        start_bot=False,
+    )
+    assert unlimited_app.config["MAX_CONTENT_LENGTH"] is None
+    assert app_module.sounds.max_upload_bytes == UNLIMITED_MAX_UPLOAD_BYTES
+
+
+def test_add_track_rejects_duplicate_content_hash(sound_manager, wav_file_storage):
+    """Byte-identical uploads are rejected; different content with same name is allowed.
+    RU: Байт-идентичные загрузки отклоняются; разный контент с тем же именем — ок.
+
+    Uniqueness is SHA-256 of file bytes (not nickname / stored UUID filename).
+    RU: Уникальность — SHA-256 байтов файла (не никнейм / не UUID filename в БД).
+    """
+    from sound_manager import DUPLICATE_TRACK_CODE, DUPLICATE_TRACK_ERROR_RU
+
+    first = sound_manager.add_track(
+        wav_file_storage("boom.wav", seed="same-audio"),
+        nickname="Boom",
+    )
+    assert first["contentHash"]
+    assert len(sound_manager.list_tracks()) == 1
+
+    with pytest.raises(SoundManagerError) as exc:
+        sound_manager.add_track(
+            wav_file_storage("other-name.wav", seed="same-audio"),
+            nickname="Other",
+        )
+    assert exc.value.status_code == 409
+    assert exc.value.code == DUPLICATE_TRACK_CODE
+    assert DUPLICATE_TRACK_ERROR_RU in exc.value.message
+    assert "Boom" in exc.value.message
+    assert exc.value.extra["existingTrack"]["id"] == first["id"]
+    # No second file / row was created.
+    # RU: Вторая копия файла / строки не создана.
+    assert len(sound_manager.list_tracks()) == 1
+    assert len(list(Path(sound_manager.upload_dir).glob("*.wav"))) == 1
+
+    # Same original filename but different bytes must still succeed.
+    # RU: То же original filename, но другие байты — всё ещё успех.
+    second = sound_manager.add_track(
+        wav_file_storage("boom.wav", seed="different-audio"),
+        nickname="Boom2",
+    )
+    assert second["id"] != first["id"]
+    assert second["contentHash"] != first["contentHash"]
+    assert len(sound_manager.list_tracks()) == 2
+
+
+def test_content_hash_backfill_on_legacy_schema(tmp_path, wav_file_storage):
+    """Opening a pre-hash DB adds content_hash and backfills from on-disk files.
+    RU: Открытие БД без hash добавляет content_hash и заполняет его с диска.
+    """
+    import hashlib
+    import sqlite3
+
+    from sound_manager import SoundManager
+
+    db_path = tmp_path / "legacy.db"
+    upload_dir = tmp_path / "uploads"
+    upload_dir.mkdir()
+    audio = make_wav_bytes(seed="legacy-backfill")
+    (upload_dir / "legacy1.wav").write_bytes(audio)
+    expected = hashlib.sha256(audio).hexdigest()
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            CREATE TABLE tracks (
+                id TEXT PRIMARY KEY,
+                idx INTEGER NOT NULL UNIQUE,
+                filename TEXT NOT NULL UNIQUE,
+                original_name TEXT NOT NULL,
+                nickname TEXT NOT NULL,
+                tags TEXT NOT NULL DEFAULT '[]',
+                volume REAL NOT NULL DEFAULT 1.0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO tracks (id, idx, filename, original_name, nickname, tags)
+            VALUES ('legacy1', 1, 'legacy1.wav', 'legacy.wav', 'Legacy', '[]')
+            """
+        )
+        conn.commit()
+
+    manager = SoundManager(upload_dir=upload_dir, db_path=db_path)
+    track = manager.get_track("legacy1")
+    assert track is not None
+    assert track["contentHash"] == expected
+
+    # Re-uploading the same bytes hits the backfilled hash.
+    # RU: Повторная загрузка тех же байтов попадает в backfill-hash.
+    with pytest.raises(SoundManagerError) as exc:
+        manager.add_track(wav_file_storage("again.wav", seed="legacy-backfill"))
+    assert exc.value.status_code == 409
+
+
 def test_index_increments(sound_manager, wav_file_storage):
     """Library index increments for each added track.
     RU: Индекс библиотеки увеличивается для каждого добавленного трека.
@@ -241,6 +503,47 @@ def test_index_increments(sound_manager, wav_file_storage):
     assert a["index"] == 1
     assert b["index"] == 2
     assert [t["nickname"] for t in sound_manager.list_tracks()] == ["A", "B"]
+
+
+def test_suggest_tags_from_filename_and_nickname(sound_manager, wav_file_storage):
+    """suggest_tags matches existing library tags against filename stem / nickname.
+    RU: suggest_tags сопоставляет существующие теги библиотеки со stem файла / никнеймом.
+    """
+    sound_manager.add_track(
+        wav_file_storage("seed.wav"), nickname="Seed", tags=["sfx", "Cool Story", "meme"]
+    )
+
+    # Underscore / hyphen tokens in the filename stem.
+    # RU: Токены через _ / - в stem имени файла.
+    by_file = sound_manager.suggest_tags(filename="LOUD_SFX-intro.mp3")
+    assert by_file == ["sfx"]
+
+    # Nickname can match multi-word tags (contiguous tokens).
+    # RU: Никнейм может совпасть с многословным тегом (непрерывные токены).
+    by_nick = sound_manager.suggest_tags(nickname="My Cool Story clip")
+    assert by_nick == ["Cool Story"]
+
+    # Combined haystack; preserve library spelling / order of list_all_tags filter.
+    # RU: Общий haystack; сохраняем написание из библиотеки / порядок фильтра list_all_tags.
+    both = sound_manager.suggest_tags(
+        filename="meme_pack.wav",
+        nickname="extra sfx",
+    )
+    assert both == ["meme", "sfx"]
+
+    # No invented tags; empty inputs → [].
+    # RU: Не придумывает теги; пустые входы → [].
+    assert sound_manager.suggest_tags(filename="unknown_clip.wav") == []
+    assert sound_manager.suggest_tags() == []
+    assert sound_manager.suggest_tags(filename="sfx.wav", nickname="") == ["sfx"]
+
+    # Extension alone must not match a tag named like an extension.
+    # RU: Одно расширение не должно совпасть с тегом-именем расширения.
+    sound_manager.add_track(
+        wav_file_storage("ext.wav"), nickname="Ext", tags=["wav"]
+    )
+    assert sound_manager.suggest_tags(filename="plain.wav") == []
+    assert sound_manager.suggest_tags(filename="has_wav_token.mp3") == ["wav"]
 
 
 def test_list_tracks_filter_sort_and_tags(sound_manager, wav_file_storage):
@@ -307,3 +610,62 @@ def test_db_path_directory_raises_clear_error(tmp_path):
         SoundManager(upload_dir=tmp_path / "uploads", db_path=bogus)
     assert exc.value.status_code == 500
     assert "directory" in exc.value.message.lower()
+
+
+def test_cleanup_orphan_uploads_deletes_unreferenced_audio(
+    sound_manager, wav_file_storage, tmp_library
+):
+    """cleanup_orphan_uploads removes audio files with no tracks.filename row.
+    RU: cleanup_orphan_uploads удаляет аудиофайлы без строки tracks.filename.
+
+    Keeps files still referenced by SQLite; skips non-audio junk.
+    RU: Сохраняет файлы со строкой в SQLite; не-аудио не трогает.
+    """
+    upload_dir, _db_path, _bg = tmp_library
+    track = sound_manager.add_track(wav_file_storage("keep.wav"), nickname="Keep")
+    kept = Path(track["path"])
+    assert kept.exists()
+
+    orphan = upload_dir / "deadbeefcafebabe0123456789abcdef.wav"
+    orphan.write_bytes(b"RIFF orphan")
+    junk = upload_dir / "notes.txt"
+    junk.write_text("leave me", encoding="utf-8")
+    nested = upload_dir / "subdir"
+    nested.mkdir()
+    (nested / "nested.wav").write_bytes(b"nope")
+
+    deleted = sound_manager.cleanup_orphan_uploads()
+    assert orphan.name in deleted
+    assert not orphan.exists()
+    assert kept.exists()
+    assert junk.exists()
+    assert (nested / "nested.wav").exists()
+    # Idempotent second pass.
+    # RU: Повторный проход идемпотентен.
+    assert sound_manager.cleanup_orphan_uploads() == []
+
+
+def test_sound_manager_init_scrubs_orphan_uploads(tmp_path, wav_file_storage):
+    """SoundManager.__init__ deletes orphan audio left from a prior crash (SOU-24).
+    RU: SoundManager.__init__ удаляет сиротское аудио после прошлого crash (SOU-24).
+
+    Simulates hard-kill mid-upload: file on disk, no DB row, then reopen.
+    RU: Симулирует hard-kill mid-upload: файл на диске, нет строки БД, затем reopen.
+    """
+    from sound_manager import SoundManager
+
+    upload_dir = tmp_path / "uploads"
+    db_path = tmp_path / "sounddeck.db"
+    upload_dir.mkdir()
+    first = SoundManager(upload_dir=upload_dir, db_path=db_path)
+    track = first.add_track(wav_file_storage("real.wav"), nickname="Real")
+    orphan = upload_dir / "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.mp3"
+    orphan.write_bytes(b"ID3 orphan")
+    assert orphan.exists()
+
+    # Re-open like process restart / create_app — must scrub the orphan.
+    # RU: Повторный open как restart процесса / create_app — должен счистить сироту.
+    second = SoundManager(upload_dir=upload_dir, db_path=db_path)
+    assert not orphan.exists()
+    assert Path(track["path"]).exists()
+    assert second.get_track(track["id"]) is not None

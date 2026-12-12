@@ -46,9 +46,9 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
    copy .env.example .env
    ```
 
-   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`.
+   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited — see **Hard limits**).
 
-   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`.
+   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (по умолчанию `-1` без лимита — см. **Hard limits**).
 
    **Do not commit `.env` / secrets. / Не коммитьте `.env` и секреты.**
 
@@ -81,6 +81,16 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
    ```
 
 6. **Run / Запуск**
+
+   Prefer the watchdog so UI **Перезапуск** can relaunch the process (SOU-24):
+
+   Предпочтительнее watchdog, чтобы UI **Перезапуск** мог поднять процесс снова (SOU-24):
+
+   ```powershell
+   uv run python scripts/run_watchdog.py
+   ```
+
+   Or bare (no auto-relaunch / без авто-relaunch):
 
    ```powershell
    uv run python app.py
@@ -139,9 +149,9 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
    cp .env.example .env
    ```
 
-   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`.
+   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited — see **Hard limits**).
 
-   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`.
+   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (по умолчанию `-1` без лимита — см. **Hard limits**).
 
    **Do not commit `.env` / secrets. / Не коммитьте `.env` и секреты.**
 
@@ -178,6 +188,16 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
 
 6. **Run / Запуск**
 
+   Prefer the watchdog so UI **Перезапуск** can relaunch the process (SOU-24):
+
+   Предпочтительнее watchdog, чтобы UI **Перезапуск** мог поднять процесс снова (SOU-24):
+
+   ```bash
+   uv run python scripts/run_watchdog.py
+   ```
+
+   Or bare (no auto-relaunch / без авто-relaunch):
+
    ```bash
    uv run python app.py
    ```
@@ -193,6 +213,29 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
    ```
 
    Hermetic / офлайн: temp upload dir + SQLite; Discord client mocked; no token required.
+
+## Restart bot and server (SOU-24)
+
+Single process (Flask + Discord). Prefer watchdog relaunch over in-process restart.
+
+Один процесс (Flask + Discord). Предпочтительнее watchdog relaunch, не хрупкий in-process restart.
+
+| Piece | Role |
+|-------|------|
+| `scripts/run_watchdog.py` | Spawns `app.py`, sets `SOUNDDECK_WATCHDOG=1`, relaunches on exit code **75** |
+| `POST /api/system/restart` | Localhost-only when bound to loopback; schedules exit 75 when armed |
+| UI **Перезапуск** | Confirms, calls the API, polls until the server is back |
+| Docker Compose | Sets `SOUNDDECK_WATCHDOG=1` + `restart: unless-stopped` |
+
+**Cleared on restart / Сбрасывается при restart:** in-memory queue and nowPlaying. SQLite library + registered uploads survive. On start, `SoundManager` deletes orphan audio in `uploads/` with no DB row (e.g. hard-kill mid-upload).
+
+**При старте:** сиротские аудиофайлы в `uploads/` без строки в БД удаляются (после hard-kill mid-upload).
+
+**Safe failure modes / Безопасные отказы:**
+
+- Without `SOUNDDECK_WATCHDOG=1` → `503` `restart_unavailable` (bare `python app.py` will not exit)
+- Non-loopback client while `FLASK_HOST=127.0.0.1` → `403` `restart_forbidden`
+- When `FLASK_HOST=0.0.0.0` (Docker), any API client may restart (same trust as the rest of the unauthenticated API)
 
 ## Docker
 
@@ -289,6 +332,7 @@ CI публикует образ при каждом push в `main` и на git-
    docker run -d --name sounddeck --restart unless-stopped \
      -p 5000:5000 \
      --env-file .env \
+     -e SOUNDDECK_WATCHDOG=1 \
      -e SOUNDDECK_UPLOAD_DIR=/data/uploads \
      -e SOUNDDECK_BACKGROUNDS_DIR=/data/backgrounds \
      -e SOUNDDECK_DB_PATH=/data/sounddeck.db \
@@ -327,12 +371,58 @@ python scripts/migrate_to_data_dir.py
 
 Миграция со старых путей в корне репозитория — тем же скриптом (`--dry-run` сначала).
 
+## REST API
+
+JSON routes used by the UI (no auth in v1). Full reference: [`docs/API.md`](docs/API.md).
+
+JSON-маршруты UI (без auth в v1). Полный справочник: [`docs/API.md`](docs/API.md).
+
+Highlights / кратко:
+
+| Area | Endpoints / notes |
+|------|-------------------|
+| Tracks list | `GET /api/tracks` — optional `page`/`limit` (omit both → full list); always `total` |
+| Suggest tags | `GET /api/tracks/suggest-tags?filename=&nickname=` — advisory existing-tag matches |
+| Upload | `POST /api/tracks` — disk guard **507** `insufficient_disk`; duplicate SHA-256 **409** `duplicate_track`; loudness follows global `autoLoudness` |
+| Multi-select | `POST /api/queue/batch`, `POST /api/tracks/bulk-tags` (`mode`: `add`\|`replace`) |
+| Disk | `GET /api/disk` — free/total on uploads volume + `uploadAllowed` |
+| Settings | `GET`·`PATCH /api/settings` — LUFS, background rotate, auto-fill, **`autoLoudness`** (default on) |
+| Self-deaf | `POST /api/discord/self-deaf` — `{ "selfDeaf": true\|false }` (never self-mute) |
+| Restart | `POST /api/system/restart` — needs `SOUNDDECK_WATCHDOG=1`; exit **75** |
+| Upload max | `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited) |
+
+## Hard limits / Жёсткие лимиты
+
+Operator-facing caps enforced in code (not every constant — the ones that change day-to-day use). Full API detail: [`docs/API.md`](docs/API.md).
+
+Операторские потолки в коде (не каждая константа — то, что влияет на повседневное использование). Детали API: [`docs/API.md`](docs/API.md).
+
+| Limit / Лимит | Default | Notes |
+|---------------|---------|--------|
+| Max upload / request body | **unlimited** (`-1`) | `SOUNDDECK_MAX_UPLOAD_BYTES` (bytes; default `-1`). Sets Flask `MAX_CONTENT_LENGTH` + SoundManager check. Positive = byte cap (e.g. `52428800` = 50 MiB). Empty/invalid/`0`/other negatives → default unlimited. |
+| Audio formats | `.mp3` `.wav` `.flac` `.m4a` | Allow-list only (`ALLOWED_EXTENSIONS`) |
+| Free disk before upload | **≥ 1 GiB** free on uploads volume | POST `/api/tracks` → `507` `insufficient_disk` |
+| Duplicate audio | SHA-256 `content_hash` | Same bytes → `409` `duplicate_track` (no second copy) |
+| Pending queue | **15** | Now-playing excluded; full → `409` `queue_full` |
+| Track volume | **0–200%** (`0.0–2.0`) | Browser preview HTML audio capped at 100% |
+| Target LUFS | **−16** default; clamp **−50…0** | `GET`·`PATCH /api/settings` (`targetLufs`) |
+| Auto-fill queue | **off** | Settings toggle; fills pending up to queue max |
+
+Examples (default is already unlimited when unset):
+
+```bash
+# Optional 50 MiB cap
+SOUNDDECK_MAX_UPLOAD_BYTES=52428800 python app.py
+# Explicit unlimited (same as default)
+SOUNDDECK_MAX_UPLOAD_BYTES=-1 python app.py
+```
+
 ## v1 notes
 
-- Audio files live in `data/uploads/`; metadata (`index`, `originalName`, `nickname`, `tags`) in `data/sounddeck.db`
+- Audio files live in `data/uploads/`; metadata (`index`, `originalName`, `nickname`, `tags`, `contentHash`) in `data/sounddeck.db`
 - Rename changes **nickname only** (stable file id)
-- Queue is **in-memory** (lost on restart)
-- Localhost only — no auth / no slash commands in v1
+- Queue is **in-memory** (lost on restart — use UI **Перезапуск** / `POST /api/system/restart` with watchdog or Compose); pending cap **15**
+- Localhost only — no auth / no slash commands in v1 (Docker may bind `0.0.0.0`)
 - Without `DISCORD_TOKEN`, the library + queue UI still work; Discord controls stay disabled
 
 ## Rotating backgrounds

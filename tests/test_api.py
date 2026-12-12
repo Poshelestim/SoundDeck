@@ -10,15 +10,31 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from app import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from tests.helpers import make_wav_bytes
 
 
-def _upload(client, filename: str = "tone.wav", nickname: str | None = "Tone", tags: str = ""):
+def _upload(
+    client,
+    filename: str = "tone.wav",
+    nickname: str | None = "Tone",
+    tags: str = "",
+    *,
+    seed: str | None = None,
+):
     """POST a multipart track upload to /api/tracks.
     RU: POST multipart-загрузки трека на /api/tracks.
+
+    ``seed`` defaults to ``filename`` so different names get distinct audio bytes
+    (content-hash uniqueness). Pass the same seed to assert duplicate rejection.
+    RU: ``seed`` по умолчанию = ``filename``, чтобы разные имена давали разное аудио
+    (уникальность по content-hash). Один и тот же seed — для проверки отказа дубля.
     """
+    # Default seed mixes filename + nickname so multi-upload tests stay unique.
+    # RU: Seed по умолчанию смешивает filename + nickname, чтобы мульти-загрузки оставались уникальными.
+    effective_seed = seed if seed is not None else f"{filename}|{nickname or ''}"
     data = {
-        "file": (io.BytesIO(make_wav_bytes()), filename),
+        "file": (io.BytesIO(make_wav_bytes(seed=effective_seed)), filename),
     }
     if nickname is not None:
         data["nickname"] = nickname
@@ -32,8 +48,8 @@ def _upload(client, filename: str = "tone.wav", nickname: str | None = "Tone", t
 
 
 def test_index_ok(flask_client):
-    """Index page loads and uses askText modal instead of window.prompt.
-    RU: Главная страница открывается и использует модал askText вместо window.prompt.
+    """Index page loads with askText + askConfirm modals (not window.prompt/confirm for those flows).
+    RU: Главная открывается с модалами askText + askConfirm (не window.prompt/confirm для этих потоков).
     """
     res = flask_client.get("/")
     assert res.status_code == 200
@@ -45,6 +61,11 @@ def test_index_ok(flask_client):
     assert 'id="text-modal"' in html
     assert 'prompt("Новый никнейм"' not in html
     assert 'prompt("Теги через запятую"' not in html
+    # Track delete must use askConfirm message box (SOU-42).
+    # RU: Удаление трека должно использовать askConfirm message box (SOU-42).
+    assert "function askConfirm" in html
+    assert 'id="confirm-modal"' in html
+    assert 'id="confirm-modal-message"' in html
     # Library sort + existing-tag filter chips (clear filter included).
     # RU: Сортировка библиотеки + чипы фильтра по существующим тегам (со сбросом).
     assert 'id="track-sort"' in html
@@ -53,6 +74,96 @@ def test_index_ok(flask_client):
     assert "function renderTagFilterChips" in html
     assert 'params.append("tag"' in html
     assert 'params.set("sort"' in html
+    # Free-space label + refresh near upload (SOU-22): DOM ids, helpers, GET path.
+    # RU: Подпись свободного места + refresh у загрузки (SOU-22): id DOM, хелперы, GET-путь.
+    assert 'id="disk-free"' in html
+    assert 'id="btn-upload"' in html
+    assert "function refreshDisk" in html
+    assert "function renderDisk" in html
+    assert "function formatGiB" in html
+    assert 'api("/api/disk")' in html
+
+
+def test_disk_usage_endpoint(flask_client):
+    """GET /api/disk reports uploads-volume free/total via shutil.disk_usage (SOU-22).
+    RU: GET /api/disk отдаёт свободное/всего тома uploads через shutil.disk_usage (SOU-22).
+
+    Contract: path matches create_app UPLOAD_DIR, byte fields are non-negative ints,
+    minFreeBytes is the 1 GiB constant, and uploadAllowed matches free >= min.
+    RU: Контракт: path = UPLOAD_DIR из create_app, байтовые поля — неотрицательные int,
+    minFreeBytes — константа 1 ГиБ, uploadAllowed соответствует free >= min.
+    """
+    import app as app_module
+
+    res = flask_client.get("/api/disk")
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["ok"] is True
+    disk = body["disk"]
+    assert disk["path"] == str(app_module.UPLOAD_DIR)
+    assert isinstance(disk["freeBytes"], int) and disk["freeBytes"] >= 0
+    assert isinstance(disk["totalBytes"], int) and disk["totalBytes"] > 0
+    assert isinstance(disk["usedBytes"], int) and disk["usedBytes"] >= 0
+    assert disk["minFreeBytes"] == app_module.MIN_UPLOAD_FREE_BYTES
+    assert disk["uploadAllowed"] is (disk["freeBytes"] >= app_module.MIN_UPLOAD_FREE_BYTES)
+    # free + used should not exceed total (filesystem accounting can leave slack).
+    # RU: free + used не должны превышать total (у ФС бывает запас в учёте).
+    assert disk["freeBytes"] + disk["usedBytes"] <= disk["totalBytes"]
+
+
+def test_upload_rejected_when_disk_below_one_gib(flask_client, monkeypatch):
+    """POST /api/tracks returns 507 JSON when uploads free space is under 1 GiB.
+    RU: POST /api/tracks возвращает JSON 507, если свободно на uploads < 1 ГиБ.
+
+    Mocks shutil.disk_usage so the real temp volume (usually large) cannot mask the guard.
+    Asserts RU error toast text, code, embedded disk snapshot, and that no track was saved.
+    RU: Мокает shutil.disk_usage, чтобы реальный temp-том (обычно большой) не скрыл guard.
+    Проверяет RU-текст тоста, code, вложенный снимок disk и что трек не сохранён.
+    """
+    import app as app_module
+    from collections import namedtuple
+
+    Usage = namedtuple("Usage", "total used free")
+    # 512 MiB free — under the 1 GiB guard (exact freeBytes echoed in the 507 body).
+    # RU: 512 МиБ свободно — ниже порога 1 ГиБ (точный freeBytes в теле 507).
+    low = Usage(total=10 * 1024 ** 3, used=9 * 1024 ** 3 + 512 * 1024 ** 2, free=512 * 1024 ** 2)
+    monkeypatch.setattr(app_module.shutil, "disk_usage", lambda _path: low)
+
+    res = _upload(flask_client, nickname="Blocked")
+    assert res.status_code == 507
+    body = res.get_json()
+    assert body["ok"] is False
+    assert body["error"] == app_module.INSUFFICIENT_DISK_ERROR_RU
+    assert body["code"] == "insufficient_disk"
+    assert body["disk"]["freeBytes"] == low.free
+    assert body["disk"]["uploadAllowed"] is False
+    assert body["disk"]["minFreeBytes"] == app_module.MIN_UPLOAD_FREE_BYTES
+    assert flask_client.get("/api/tracks").get_json()["tracks"] == []
+
+
+def test_upload_allowed_when_disk_above_one_gib(flask_client, monkeypatch):
+    """POST /api/tracks still succeeds when mocked free space is above 1 GiB.
+    RU: POST /api/tracks всё ещё успешен, когда mocked свободно > 1 ГиБ.
+
+    Pins disk_usage above the guard so CI hosts with unusual free space stay deterministic.
+    Complements the reject test: same mock seam, opposite side of the threshold.
+    RU: Фиксирует disk_usage выше порога, чтобы CI с необычным свободным местом был детерминирован.
+    Дополняет reject-тест: тот же шов мока, другая сторона порога.
+    """
+    import app as app_module
+    from collections import namedtuple
+
+    Usage = namedtuple("Usage", "total used free")
+    plenty = Usage(total=100 * 1024 ** 3, used=50 * 1024 ** 3, free=50 * 1024 ** 3)
+    monkeypatch.setattr(app_module.shutil, "disk_usage", lambda _path: plenty)
+
+    res = _upload(flask_client, nickname="OkSpace")
+    assert res.status_code == 201
+    body = res.get_json()
+    assert body["ok"] is True
+    assert body["track"]["nickname"] == "OkSpace"
+    listed = flask_client.get("/api/tracks").get_json()["tracks"]
+    assert len(listed) == 1
 
 
 def test_tracks_crud_and_media(flask_client):
@@ -141,6 +252,60 @@ def test_tracks_crud_and_media(flask_client):
     assert flask_client.get("/api/tracks").get_json()["tracks"] == []
 
 
+def test_upload_duplicate_content_returns_json_409(flask_client):
+    """POST /api/tracks rejects byte-identical audio with clear RU JSON error.
+    RU: POST /api/tracks отклоняет байт-идентичное аудио с ясным RU JSON-ошибкой.
+
+    Contract: HTTP 409, ok=false, code=duplicate_track, error starts with the RU
+    constant and names the existing track; existingTrack.id matches the first row.
+    UI toasts ``error`` as-is (see upload-form submit handler).
+    RU: Контракт: HTTP 409, ok=false, code=duplicate_track, error начинается с RU-
+    константы и называет существующий трек; existingTrack.id = первая строка.
+    UI показывает ``error`` как есть (см. submit обработчик upload-form).
+    """
+    from sound_manager import DUPLICATE_TRACK_CODE, DUPLICATE_TRACK_ERROR_RU
+
+    first = _upload(flask_client, filename="a.wav", nickname="Alpha", seed="dup-payload")
+    assert first.status_code == 201
+    track = first.get_json()["track"]
+    assert track["contentHash"]
+
+    # Same bytes, different original filename + nickname → still a duplicate.
+    # RU: Те же байты, другое original filename + nickname → всё равно дубль.
+    dup = _upload(flask_client, filename="b.wav", nickname="Beta", seed="dup-payload")
+    assert dup.status_code == 409
+    assert dup.content_type.startswith("application/json")
+    body = dup.get_json()
+    assert body["ok"] is False
+    assert body["code"] == DUPLICATE_TRACK_CODE
+    assert body["error"].startswith(DUPLICATE_TRACK_ERROR_RU)
+    assert "Alpha" in body["error"]
+    assert body["existingTrack"]["id"] == track["id"]
+    assert body["existingTrack"]["nickname"] == "Alpha"
+    assert flask_client.get("/api/tracks").get_json()["tracks"] == [track]
+
+    # Different audio content is accepted even with a reused display nickname.
+    # RU: Другое аудио принимается даже при повторном никнейме.
+    other = _upload(flask_client, filename="c.wav", nickname="Alpha", seed="other-payload")
+    assert other.status_code == 201
+    assert len(flask_client.get("/api/tracks").get_json()["tracks"]) == 2
+
+
+def test_index_duplicate_upload_ui_contract(flask_client):
+    """Index HTML wires upload errors (incl. duplicate RU) into the error toast.
+    RU: HTML главной показывает ошибки загрузки (вкл. RU дубля) в error-тосте.
+
+    Create uses XHR uploadTrackWithProgress → POST /api/tracks (not fetch api()).
+    RU: Создание идёт через XHR uploadTrackWithProgress → POST /api/tracks (не fetch api()).
+    """
+    html = flask_client.get("/").data.decode("utf-8")
+    assert 'id="upload-form"' in html
+    assert "function uploadTrackWithProgress" in html
+    assert 'xhr.open("POST", "/api/tracks")' in html
+    assert "toast(err.message, true)" in html
+    assert "duplicate" in html.lower() or "дубл" in html.lower()
+
+
 def test_upload_and_update_tags(flask_client):
     """Upload with comma tags and PATCH normalized tag lists.
     RU: Загрузка с тегами через запятую и PATCH нормализованных списков тегов.
@@ -159,6 +324,34 @@ def test_upload_and_update_tags(flask_client):
 
     listed = flask_client.get("/api/tracks").get_json()["tracks"]
     assert listed[0]["tags"] == ["x", "y", "z"]
+
+
+def test_suggest_tags_endpoint(flask_client):
+    """GET /api/tracks/suggest-tags returns matching library tags (SOU-34).
+    RU: GET /api/tracks/suggest-tags возвращает совпавшие теги библиотеки (SOU-34).
+    """
+    _upload(flask_client, filename="lib.wav", nickname="Lib", tags="sfx, meme")
+
+    res = flask_client.get(
+        "/api/tracks/suggest-tags",
+        query_string={"filename": "pack_SFX_01.mp3", "nickname": "funny meme"},
+    )
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["ok"] is True
+    assert body["suggestedTags"] == ["meme", "sfx"]
+    assert body["filename"] == "pack_SFX_01.mp3"
+    assert body["nickname"] == "funny meme"
+
+    empty = flask_client.get("/api/tracks/suggest-tags").get_json()
+    assert empty["ok"] is True
+    assert empty["suggestedTags"] == []
+
+    none = flask_client.get(
+        "/api/tracks/suggest-tags",
+        query_string={"filename": "nope.wav"},
+    ).get_json()
+    assert none["suggestedTags"] == []
 
 
 def test_list_tracks_filter_and_sort(flask_client):
@@ -220,6 +413,78 @@ def test_list_tracks_filter_and_sort(flask_client):
     assert "sort" in bad.get_json()["error"].lower()
 
 
+def test_list_tracks_pagination(flask_client):
+    """GET /api/tracks optional page/limit; omit → full list; filter/sort first.
+    RU: GET /api/tracks опциональные page/limit; без них — полный список; сначала фильтр/sort.
+    """
+    for name in ("A", "B", "C", "D", "E"):
+        _upload(flask_client, filename=f"{name}.wav", nickname=name, tags="sfx" if name != "E" else "meme")
+
+    # Omit page/limit → full list; total present; no page metadata.
+    # RU: Без page/limit → полный список; total есть; без page-метаданных.
+    full = flask_client.get("/api/tracks").get_json()
+    assert full["ok"] is True
+    assert full["total"] == 5
+    assert len(full["tracks"]) == 5
+    assert "page" not in full
+    assert "limit" not in full
+    assert "pages" not in full
+
+    # First page of 2.
+    # RU: Первая страница по 2.
+    page1 = flask_client.get("/api/tracks?page=1&limit=2").get_json()
+    assert page1["total"] == 5
+    assert page1["page"] == 1
+    assert page1["limit"] == 2
+    assert page1["pages"] == 3
+    assert [t["nickname"] for t in page1["tracks"]] == ["A", "B"]
+
+    # Middle / last pages; past-end → empty slice, same total.
+    # RU: Средняя / последняя; за концом → пустой срез, тот же total.
+    page2 = flask_client.get("/api/tracks?page=2&limit=2").get_json()
+    assert [t["nickname"] for t in page2["tracks"]] == ["C", "D"]
+    page3 = flask_client.get("/api/tracks?page=3&limit=2").get_json()
+    assert [t["nickname"] for t in page3["tracks"]] == ["E"]
+    past = flask_client.get("/api/tracks?page=9&limit=2").get_json()
+    assert past["tracks"] == []
+    assert past["total"] == 5
+    assert past["pages"] == 3
+
+    # limit alone → page defaults to 1; page alone → default limit.
+    # RU: только limit → page=1; только page → default limit.
+    only_limit = flask_client.get("/api/tracks?limit=2").get_json()
+    assert only_limit["page"] == 1
+    assert only_limit["limit"] == 2
+    assert [t["nickname"] for t in only_limit["tracks"]] == ["A", "B"]
+    only_page = flask_client.get("/api/tracks?page=1").get_json()
+    assert only_page["page"] == 1
+    assert only_page["limit"] == DEFAULT_PAGE_LIMIT
+    assert len(only_page["tracks"]) == 5
+
+    # Filter + sort apply before the page slice.
+    # RU: Фильтр + sort применяются до среза страницы.
+    combo = flask_client.get("/api/tracks?tag=sfx&sort=name&page=1&limit=2").get_json()
+    assert combo["total"] == 4
+    assert combo["pages"] == 2
+    assert combo["filterTags"] == ["sfx"]
+    assert combo["sort"] == "name"
+    assert [t["nickname"] for t in combo["tracks"]] == ["A", "B"]
+    combo2 = flask_client.get("/api/tracks?tag=sfx&sort=name&page=2&limit=2").get_json()
+    assert [t["nickname"] for t in combo2["tracks"]] == ["C", "D"]
+    # availableTags stays full-library under pagination.
+    # RU: availableTags остаётся по всей библиотеке при пагинации.
+    assert combo["availableTags"] == ["meme", "sfx"]
+
+    # Validation: non-positive / non-int / oversize limit.
+    # RU: Валидация: неположительные / не int / слишком большой limit.
+    assert flask_client.get("/api/tracks?page=0&limit=2").status_code == 400
+    assert flask_client.get("/api/tracks?page=1&limit=0").status_code == 400
+    assert flask_client.get("/api/tracks?page=abc&limit=2").status_code == 400
+    over = flask_client.get(f"/api/tracks?page=1&limit={MAX_PAGE_LIMIT + 1}")
+    assert over.status_code == 400
+    assert "limit" in over.get_json()["error"].lower()
+
+
 def test_queue_endpoints(flask_client):
     """Cover enqueue/list/remove/clear queue HTTP endpoints.
     RU: Покрывает HTTP-эндпоинты enqueue/list/remove/clear очереди.
@@ -254,6 +519,75 @@ def test_queue_endpoints(flask_client):
     cleared = flask_client.post("/api/queue/clear")
     assert cleared.status_code == 200
     assert cleared.get_json()["queue"] == []
+
+
+def test_queue_move_reorders_by_index_and_direction(flask_client):
+    """POST /api/queue/<itemId>/move supports toIndex and direction up/down (SOU-43).
+    RU: POST /api/queue/<itemId>/move поддерживает toIndex и direction up/down (SOU-43).
+
+    Covers happy-path reorder, missing item 404, bad body 400, boundary no-op.
+    RU: Happy-path перестановка, нет элемента 404, плохое тело 400, край no-op.
+    """
+    t1 = _upload(flask_client, filename="one.wav", nickname="One").get_json()["track"]
+    t2 = _upload(flask_client, filename="two.wav", nickname="Two").get_json()["track"]
+    t3 = _upload(flask_client, filename="three.wav", nickname="Three").get_json()["track"]
+    for track in (t1, t2, t3):
+        assert flask_client.post("/api/queue", json={"trackId": track["id"]}).status_code == 201
+
+    q = flask_client.get("/api/queue").get_json()["queue"]
+    assert [i["title"] for i in q] == ["One", "Two", "Three"]
+    a_id, b_id, c_id = q[0]["itemId"], q[1]["itemId"], q[2]["itemId"]
+
+    # Absolute: move first item to the end.
+    # RU: Абсолютно: первый элемент в конец.
+    moved = flask_client.post(f"/api/queue/{a_id}/move", json={"toIndex": 2})
+    assert moved.status_code == 200
+    body = moved.get_json()
+    assert body["ok"] is True
+    assert [i["itemId"] for i in body["queue"]] == [b_id, c_id, a_id]
+
+    # Relative: move former first (now last) up one → middle.
+    # RU: Относительно: бывший первый (сейчас последний) вверх на один → середина.
+    up = flask_client.post(f"/api/queue/{a_id}/move", json={"direction": "up"})
+    assert up.status_code == 200
+    assert [i["itemId"] for i in up.get_json()["queue"]] == [b_id, a_id, c_id]
+
+    down = flask_client.post(f"/api/queue/{a_id}/move", json={"direction": "down"})
+    assert down.status_code == 200
+    assert [i["itemId"] for i in down.get_json()["queue"]] == [b_id, c_id, a_id]
+
+    # Boundary up on head is ok and leaves order unchanged.
+    # RU: Up у головы — ok, порядок без изменений.
+    head_up = flask_client.post(f"/api/queue/{b_id}/move", json={"direction": "up"})
+    assert head_up.status_code == 200
+    assert [i["itemId"] for i in head_up.get_json()["queue"]] == [b_id, c_id, a_id]
+
+    missing = flask_client.post("/api/queue/does-not-exist/move", json={"direction": "up"})
+    assert missing.status_code == 404
+    assert missing.get_json()["ok"] is False
+
+    bad = flask_client.post(f"/api/queue/{b_id}/move", json={})
+    assert bad.status_code == 400
+    assert "toIndex" in bad.get_json()["error"] or "direction" in bad.get_json()["error"]
+
+    bad_dir = flask_client.post(f"/api/queue/{b_id}/move", json={"direction": "sideways"})
+    assert bad_dir.status_code == 400
+
+    bad_idx = flask_client.post(f"/api/queue/{b_id}/move", json={"toIndex": "nope"})
+    assert bad_idx.status_code == 400
+
+
+def test_queue_move_buttons_in_index(flask_client):
+    """Queue rows expose ↑/↓ wired to POST /api/queue/<id>/move (SOU-43).
+    RU: Строки очереди показывают ↑/↓ к POST /api/queue/<id>/move (SOU-43).
+    """
+    html = flask_client.get("/").get_data(as_text=True)
+    assert 'data-act="up"' in html
+    assert 'data-act="down"' in html
+    assert "/api/queue/${item.itemId}/move" in html
+    assert 'JSON.stringify({ direction })' in html
+    assert "Move up / Вверх" in html
+    assert "Move down / Вниз" in html
 
 
 def test_queue_enqueue_rejects_when_full(flask_client):
@@ -294,6 +628,158 @@ def test_queue_enqueue_rejects_when_full(flask_client):
     assert rbody["code"] == "queue_full"
     assert rbody["maxSize"] == 15
     assert len(flask_client.get("/api/queue").get_json()["queue"]) == 15
+
+    # Batch enqueue also 409s when already full (zero added).
+    # RU: Пакетный enqueue тоже даёт 409, когда уже полная (0 добавлено).
+    batch_full = flask_client.post(
+        "/api/queue/batch",
+        json={"trackIds": [track["id"]]},
+    )
+    assert batch_full.status_code == 409
+    assert batch_full.get_json()["error"] == QUEUE_FULL_ERROR_RU
+    assert batch_full.get_json()["code"] == "queue_full"
+
+
+def test_queue_batch_enqueue_partial_cap(flask_client):
+    """POST /api/queue/batch enqueues in order and stops at the pending cap.
+    RU: POST /api/queue/batch ставит по порядку и останавливается на лимите pending.
+
+    Partial success returns 201 with enqueued/skippedDueToCap; missing id → 404
+    before any enqueue; empty trackIds → 400.
+    RU: Частичный успех → 201 с enqueued/skippedDueToCap; нет id → 404 до enqueue;
+    пустой trackIds → 400.
+    """
+    from queue_service import DEFAULT_MAX_QUEUE_SIZE
+
+    a = _upload(flask_client, filename="a.wav", nickname="A").get_json()["track"]
+    b = _upload(flask_client, filename="b.wav", nickname="B").get_json()["track"]
+    c = _upload(flask_client, filename="c.wav", nickname="C").get_json()["track"]
+
+    missing = flask_client.post("/api/queue/batch", json={})
+    assert missing.status_code == 400
+    assert "trackIds" in missing.get_json()["error"]
+
+    bad = flask_client.post(
+        "/api/queue/batch",
+        json={"trackIds": [a["id"], "missing-id"]},
+    )
+    assert bad.status_code == 404
+    assert flask_client.get("/api/queue").get_json()["queue"] == []
+
+    # Fill all but one slot, then ask for three — only one should land.
+    # RU: Заполняем все слоты кроме одного, просим три — встанет только один.
+    for _ in range(DEFAULT_MAX_QUEUE_SIZE - 1):
+        assert flask_client.post("/api/queue", json={"trackId": a["id"]}).status_code == 201
+
+    res = flask_client.post(
+        "/api/queue/batch",
+        json={"trackIds": [a["id"], b["id"], c["id"]]},
+    )
+    assert res.status_code == 201
+    body = res.get_json()
+    assert body["ok"] is True
+    assert body["requested"] == 3
+    assert body["enqueued"] == 1
+    assert body["skippedDueToCap"] == 2
+    assert len(body["items"]) == 1
+    assert body["items"][0]["trackId"] == a["id"]
+    assert len(body["queue"]) == DEFAULT_MAX_QUEUE_SIZE
+    assert body["maxSize"] == DEFAULT_MAX_QUEUE_SIZE
+
+    # Happy path on a cleared queue: all selected ids enqueue in order (deduped).
+    # RU: Happy path на очищенной очереди: все выбранные id встают по порядку (без дублей).
+    flask_client.post("/api/queue/clear")
+    full = flask_client.post(
+        "/api/queue/batch",
+        json={"trackIds": [c["id"], b["id"], c["id"], a["id"]]},
+    )
+    assert full.status_code == 201
+    fbody = full.get_json()
+    assert fbody["enqueued"] == 3
+    assert fbody["requested"] == 3
+    assert fbody["skippedDueToCap"] == 0
+    assert [item["trackId"] for item in fbody["items"]] == [c["id"], b["id"], a["id"]]
+
+
+def test_bulk_tags_add_and_replace(flask_client):
+    """POST /api/tracks/bulk-tags supports add (union) and replace modes.
+    RU: POST /api/tracks/bulk-tags поддерживает режимы add (объединение) и replace.
+
+    Missing id fails closed (no partial write). Invalid mode → 400.
+    RU: Нет id — fail-closed (без частичной записи). Неверный mode → 400.
+    """
+    a = _upload(flask_client, filename="a.wav", nickname="A", tags="sfx").get_json()["track"]
+    b = _upload(flask_client, filename="b.wav", nickname="B", tags="meme").get_json()["track"]
+
+    bad_mode = flask_client.post(
+        "/api/tracks/bulk-tags",
+        json={"trackIds": [a["id"]], "tags": ["x"], "mode": "merge"},
+    )
+    assert bad_mode.status_code == 400
+
+    missing = flask_client.post(
+        "/api/tracks/bulk-tags",
+        json={"trackIds": [a["id"], "nope"], "tags": ["live"], "mode": "add"},
+    )
+    assert missing.status_code == 404
+    listed = {t["id"]: t for t in flask_client.get("/api/tracks").get_json()["tracks"]}
+    assert listed[a["id"]]["tags"] == ["sfx"]
+    assert listed[b["id"]]["tags"] == ["meme"]
+
+    added = flask_client.post(
+        "/api/tracks/bulk-tags",
+        json={"trackIds": [a["id"], b["id"]], "tags": ["live", "SFX"], "mode": "add"},
+    )
+    assert added.status_code == 200
+    tracks = {t["id"]: t for t in added.get_json()["tracks"]}
+    # Existing "sfx" spelling kept; "SFX" not duplicated; "live" appended.
+    # RU: Старое написание "sfx" сохраняется; "SFX" не дублируется; "live" добавляется.
+    assert tracks[a["id"]]["tags"] == ["sfx", "live"]
+    assert tracks[b["id"]]["tags"] == ["meme", "live", "SFX"]
+
+    replaced = flask_client.post(
+        "/api/tracks/bulk-tags",
+        json={"trackIds": [a["id"], b["id"]], "tags": ["pack"], "mode": "replace"},
+    )
+    assert replaced.status_code == 200
+    assert replaced.get_json()["mode"] == "replace"
+    for t in replaced.get_json()["tracks"]:
+        assert t["tags"] == ["pack"]
+
+    cleared = flask_client.post(
+        "/api/tracks/bulk-tags",
+        json={"trackIds": [a["id"]], "tags": [], "mode": "replace"},
+    )
+    assert cleared.status_code == 200
+    assert cleared.get_json()["tracks"][0]["tags"] == []
+
+
+def test_multi_select_ui_contract(flask_client):
+    """Index exposes library multi-select bar wired to batch enqueue + bulk tags.
+    RU: Главная показывает панель multi-select, связанную с batch enqueue + bulk tags.
+
+    Contract: selection bar ids, checkbox data-act, API paths, and mode strings.
+    RU: Контракт: id панели выбора, data-act checkbox, пути API и строки mode.
+    """
+    html = flask_client.get("/").data.decode("utf-8")
+    assert 'id="selection-bar"' in html
+    assert 'id="btn-enqueue-selected"' in html
+    assert 'id="btn-add-tags-selected"' in html
+    assert 'id="btn-replace-tags-selected"' in html
+    assert 'id="btn-select-all-visible"' in html
+    assert 'id="btn-clear-selection"' in html
+    assert 'data-act="select"' in html
+    assert "/api/queue/batch" in html
+    assert "/api/tracks/bulk-tags" in html
+    assert 'bulkTagsSelected("add")' in html
+    assert 'bulkTagsSelected("replace")' in html
+    assert "JSON.stringify({ trackIds, tags, mode })" in html
+    assert "selectedTrackIds" in html
+    assert "enqueueSelectedTracks" in html
+    assert "bulkTagsSelected" in html
+    assert "В очередь" in html
+    assert "Добавить теги" in html
+    assert "Заменить теги" in html
 
 
 def test_queue_random_empty_library(flask_client):
@@ -1147,3 +1633,54 @@ def test_leave_without_token_ok(flask_client):
     res = flask_client.post("/api/discord/leave")
     assert res.status_code == 200
     assert res.get_json()["discord"]["enabled"] is False
+
+
+def test_discord_status_includes_self_deaf(flask_client):
+    """GET /api/discord/status exposes selfDeaf (default True; not mute) — SOU-28.
+    RU: GET /api/discord/status отдаёт selfDeaf (по умолчанию True; не mute) — SOU-28.
+    """
+    res = flask_client.get("/api/discord/status")
+    assert res.status_code == 200
+    assert res.get_json()["discord"]["selfDeaf"] is True
+
+
+def test_discord_self_deaf_api_without_token(flask_client):
+    """POST /api/discord/self-deaf remembers preference when bot is disabled.
+    RU: POST /api/discord/self-deaf запоминает предпочтение при выключенном боте.
+    """
+    missing = flask_client.post("/api/discord/self-deaf", json={})
+    assert missing.status_code == 400
+    assert "selfDeaf" in missing.get_json()["error"]
+
+    bad_type = flask_client.post("/api/discord/self-deaf", json={"selfDeaf": "yes"})
+    assert bad_type.status_code == 400
+
+    off = flask_client.post("/api/discord/self-deaf", json={"selfDeaf": False})
+    assert off.status_code == 200
+    body = off.get_json()
+    assert body["ok"] is True
+    assert body["discord"]["selfDeaf"] is False
+
+    # snake_case body alias
+    # RU: алиас тела в snake_case
+    on = flask_client.post("/api/discord/self-deaf", json={"self_deaf": True})
+    assert on.status_code == 200
+    assert on.get_json()["discord"]["selfDeaf"] is True
+
+    status = flask_client.get("/api/discord/status").get_json()
+    assert status["discord"]["selfDeaf"] is True
+
+
+def test_index_has_self_deaf_toggle(flask_client):
+    """Index HTML exposes the self-deaf checkbox and API wiring (not mute).
+    RU: index HTML содержит checkbox self-deaf и привязку к API (не mute).
+    """
+    html = flask_client.get("/").get_data(as_text=True)
+    assert 'id="self-deaf"' in html
+    assert "/api/discord/self-deaf" in html
+    assert "selfDeaf" in html
+    # Must not wire a self-mute control/API in this feature (comments may mention mute).
+    # RU: Не должно быть self-mute контрола/API в этой фиче (в комментариях mute можно упоминать).
+    assert 'id="self-mute"' not in html
+    assert "/api/discord/self-mute" not in html
+    assert "selfMute" not in html
