@@ -119,8 +119,11 @@ class DiscordBotService:
             before: discord.VoiceState,
             after: discord.VoiceState,
         ) -> None:
-            """Leave our VC when the last human leaves (bots do not count).
-            RU: Leave из нашего VC, когда уходит последний человек (боты не считаются).
+            """Schedule empty-channel Leave when membership of our VC changes.
+            RU: Планирует Leave из пустого канала при смене состава нашего VC.
+
+            Bots do not count as occupants; mute/deaf-only updates are ignored.
+            RU: Боты не считаются присутствующими; апдейты только mute/deaf игнорируются.
             """
             if not self._voice or not self._voice.is_connected():
                 return
@@ -428,17 +431,24 @@ class DiscordBotService:
     def _count_humans_in_channel(channel: Any) -> int:
         """Count non-bot members currently in a voice channel.
         RU: Считает участников канала без ботов.
+
+        Used by empty-channel Leave so other bots alone never keep us connected.
+        RU: Для Leave из пустого канала: одни только боты не удерживают нас в VC.
         """
         if channel is None or not hasattr(channel, "members"):
             return 0
+        # member.bot is True for Discord bots (including this client).
+        # RU: member.bot == True у Discord-ботов (включая наш клиент).
         return sum(1 for m in channel.members if not getattr(m, "bot", False))
 
     def _cancel_empty_leave_check(self) -> None:
         """Cancel a pending empty-channel Leave task if one is scheduled.
         RU: Отменяет отложенный Leave из пустого канала, если он запланирован.
 
-        Skips cancel when called from inside that same task (auto-Leave path).
-        RU: Не отменяет, если вызвано изнутри той же задачи (путь auto-Leave).
+        Skips cancel when called from inside that same task (auto-Leave path),
+        otherwise await self._leave() would cancel itself mid-flight.
+        RU: Не отменяет, если вызвано изнутри той же задачи (путь auto-Leave),
+        иначе await self._leave() отменил бы сам себя на полпути.
         """
         task = self._empty_leave_task
         self._empty_leave_task = None
@@ -448,6 +458,8 @@ class DiscordBotService:
             current = asyncio.current_task()
         except RuntimeError:
             current = None
+        # Auto-Leave calls _leave while still inside this task — do not cancel self.
+        # RU: Auto-Leave вызывает _leave, ещё находясь в этой задаче — себя не отменяем.
         if task is current:
             return
         task.cancel()
@@ -456,19 +468,31 @@ class DiscordBotService:
         """Debounce Leave: wait grace, then leave if no humans remain.
         RU: Debounce Leave: ждёт grace, затем выходит если людей не осталось.
 
+        Replaces any prior pending check so rapid voice updates / move_to settle
+        before we decide the channel is empty.
+        RU: Заменяет предыдущую pending-проверку, чтобы быстрые voice update / move_to
+        успели завершиться до решения, что канал пуст.
+
         Called from on_voice_state_update / _join on the bot loop.
         RU: Вызывается из on_voice_state_update / _join на bot loop.
         """
+        # Cancel/replace so only the latest grace window can Leave.
+        # RU: Отмена/замена — Leave может сделать только последнее grace-окно.
         self._cancel_empty_leave_check()
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
+            # No running loop (e.g. sync helper path) — nothing to schedule.
+            # RU: Нет running loop (напр. sync-хелпер) — планировать некуда.
             return
         self._empty_leave_task = loop.create_task(self._leave_if_channel_empty())
 
     async def _leave_if_channel_empty(self) -> None:
         """After grace, Leave if our VC has zero non-bot humans.
         RU: После grace делает Leave, если в нашем VC нет людей (не ботов).
+
+        Grace avoids false Leave during move_to / join membership churn.
+        RU: Grace избегает ложного Leave при churn состава во время move_to / join.
         """
         try:
             await asyncio.sleep(EMPTY_CHANNEL_LEAVE_GRACE_SEC)
@@ -483,8 +507,12 @@ class DiscordBotService:
                 "Leaving voice channel %s — no non-bot humans remain",
                 getattr(channel, "id", None),
             )
+            # Same cleanup path as UI Leave (queue wipe + disconnect).
+            # RU: Тот же путь очистки, что и UI Leave (wipe очереди + disconnect).
             await self._leave()
         except asyncio.CancelledError:
+            # Newer schedule or manual Leave cancelled this check — stay put.
+            # RU: Новая schedule или ручной Leave отменили эту проверку — остаёмся.
             return
         finally:
             # Drop handle if this is still the active scheduled task.
@@ -496,6 +524,9 @@ class DiscordBotService:
     async def _join(self, guild_id: int, channel_id: int) -> dict[str, Any]:
         """Connect or move to the target voice channel, then pump the queue.
         RU: Подключается или переходит в целевой voice-канал, затем качает очередь.
+
+        Also schedules an empty-channel Leave check (join into bots-only VC).
+        RU: Также планирует проверку Leave из пустого канала (join в VC только с ботами).
         """
         client = self._ensure_client()
         channel = client.get_channel(channel_id)
@@ -534,6 +565,9 @@ class DiscordBotService:
     async def _leave(self) -> dict[str, Any]:
         """Disconnect from voice and wipe queue + now-playing.
         RU: Отключается от voice и очищает очередь + now-playing.
+
+        Cancels any pending empty-channel Leave check first.
+        RU: Сначала отменяет любую pending-проверку Leave из пустого канала.
         """
         self._cancel_empty_leave_check()
         self._stop_requested = True
