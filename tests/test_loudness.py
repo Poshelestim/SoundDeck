@@ -208,6 +208,73 @@ def test_api_settings_and_auto_loudness_upload(flask_client):
     assert plain.get_json()["track"]["volume"] == 1.0
 
 
+def test_recompute_all_volumes(sound_manager, wav_file_storage):
+    """recompute_all_volumes rewrites track volumes toward the current target.
+    RU: recompute_all_volumes переписывает volume треков под текущую цель.
+    """
+    a = sound_manager.add_track(wav_file_storage("a.wav"), nickname="A")
+    b = sound_manager.add_track(wav_file_storage("b.wav"), nickname="B")
+    sound_manager.update_volume(a["id"], 1.0)
+    sound_manager.update_volume(b["id"], 1.0)
+    sound_manager.set_target_lufs(-16.0)
+
+    def _suggest(path, target_lufs=-16.0, **_kwargs):
+        """Return different gains per filename for the batch recompute test.
+        RU: Разные gain по имени файла для теста пакетного пересчёта.
+        """
+        name = Path(path).name
+        if a["filename"] in name:
+            return 1.5
+        if b["filename"] in name:
+            return None  # simulate measure failure
+        return 1.0
+
+    with patch("loudness.suggest_volume_for_file", side_effect=_suggest):
+        result = sound_manager.recompute_all_volumes()
+
+    assert result["targetLufs"] == pytest.approx(-16.0)
+    assert len(result["updated"]) == 1
+    assert result["updated"][0]["id"] == a["id"]
+    assert result["updated"][0]["volume"] == pytest.approx(1.5)
+    assert len(result["failed"]) == 1
+    assert result["failed"][0]["id"] == b["id"]
+    assert sound_manager.get_track(a["id"])["volume"] == pytest.approx(1.5)
+    assert sound_manager.get_track(b["id"])["volume"] == 1.0
+
+
+def test_api_recompute_volumes_updates_queue(flask_client):
+    """POST recompute-volumes updates library + queued volume snapshots.
+    RU: POST recompute-volumes обновляет library и снимки volume в очереди.
+    """
+    import io
+
+    from tests.helpers import make_wav_bytes
+
+    created = flask_client.post(
+        "/api/tracks",
+        data={
+            "file": (io.BytesIO(make_wav_bytes()), "batch.wav"),
+            "nickname": "Batch",
+            "autoLoudness": "0",
+        },
+        content_type="multipart/form-data",
+    )
+    track = created.get_json()["track"]
+    flask_client.post("/api/queue", json={"trackId": track["id"]})
+
+    with patch("loudness.suggest_volume_for_file", return_value=1.8):
+        res = flask_client.post("/api/settings/recompute-volumes")
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["ok"] is True
+    assert len(body["updated"]) == 1
+    assert body["updated"][0]["volume"] == pytest.approx(1.8)
+    listed = flask_client.get("/api/tracks").get_json()["tracks"]
+    assert listed[0]["volume"] == pytest.approx(1.8)
+    snap = flask_client.get("/api/queue").get_json()
+    assert snap["queue"][0]["volume"] == pytest.approx(1.8)
+
+
 def test_ui_exposes_auto_loudness_and_target_controls(flask_client):
     """Index HTML exposes auto-loudness checkbox (default on) and target LUFS.
     RU: HTML главной содержит checkbox авторегулировки (по умолчанию вкл) и цель LUFS.
@@ -220,5 +287,7 @@ def test_ui_exposes_auto_loudness_and_target_controls(flask_client):
     assert 'min="-50"' in html
     assert 'max="0"' in html
     assert 'id="btn-save-target-lufs"' in html
+    assert 'id="btn-recompute-volumes"' in html
+    assert "/api/settings/recompute-volumes" in html
     assert 'fd.set("autoLoudness"' in html
     assert "/api/settings" in html

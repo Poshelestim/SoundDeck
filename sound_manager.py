@@ -233,8 +233,10 @@ class SoundManager:
         """Persist a clamped global loudness target (LUFS).
         RU: Сохраняет ограниченную глобальную цель громкости (LUFS).
 
-        New uploads with auto_loudness use this target; old tracks stay as-is.
-        RU: Новые загрузки с auto_loudness берут эту цель; старые треки не трогаем.
+        New uploads with auto_loudness use this target immediately.
+        Existing tracks keep their volume until recompute_all_volumes() runs.
+        RU: Новые загрузки с auto_loudness сразу берут эту цель.
+        Существующие треки сохраняют volume, пока не вызовут recompute_all_volumes().
         """
         from loudness import clamp_target_lufs
 
@@ -244,6 +246,60 @@ class SoundManager:
             raise SoundManagerError(str(exc), 400) from exc
         self.set_setting(SETTING_TARGET_LUFS, f"{value:.4g}")
         return value
+
+    def recompute_all_volumes(
+        self,
+        *,
+        target_lufs: float | None = None,
+    ) -> dict[str, Any]:
+        """Remeasure every track and rewrite volume toward the global LUFS target.
+        RU: Переизмеряет каждый трек и переписывает volume под глобальную цель LUFS.
+
+        Does not re-encode files — only updates the volume column (same as upload auto).
+        Tracks that fail measurement are left unchanged and listed under failed.
+        RU: Не перекодирует файлы — только колонку volume (как auto при загрузке).
+        Треки с ошибкой измерения не меняются и попадают в failed.
+        """
+        from loudness import suggest_volume_for_file
+
+        target = self.get_target_lufs() if target_lufs is None else float(target_lufs)
+        updated: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+        unchanged = 0
+
+        for track in self.list_tracks():
+            path = Path(track["path"])
+            suggested = suggest_volume_for_file(path, target)
+            if suggested is None:
+                failed.append(
+                    {
+                        "id": track["id"],
+                        "nickname": track.get("nickname") or track.get("title"),
+                        "reason": "measure_failed",
+                    }
+                )
+                continue
+            previous = float(track.get("volume", DEFAULT_TRACK_VOLUME))
+            if abs(previous - suggested) < 1e-6:
+                unchanged += 1
+                continue
+            saved = self.update_volume(track["id"], suggested)
+            updated.append(
+                {
+                    "id": saved["id"],
+                    "nickname": saved.get("nickname") or saved.get("title"),
+                    "volume": saved["volume"],
+                    "previousVolume": previous,
+                }
+            )
+
+        return {
+            "targetLufs": target,
+            "updated": updated,
+            "failed": failed,
+            "unchanged": unchanged,
+            "total": len(updated) + len(failed) + unchanged,
+        }
 
     def get_settings(self) -> dict[str, Any]:
         """JSON-friendly app settings snapshot (target LUFS + defaults).
