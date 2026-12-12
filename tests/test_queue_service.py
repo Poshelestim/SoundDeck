@@ -166,6 +166,50 @@ def test_clear_now_playing_helper(queue_service: QueueService):
     assert queue_service.snapshot()["nowPlaying"] is None
 
 
+def test_now_playing_timing_exposes_elapsed_and_progress(queue_service: QueueService, monkeypatch):
+    """set_now_playing_timing stamps duration; snapshot adds elapsedSec + progress.
+    RU: set_now_playing_timing ставит duration; snapshot добавляет elapsedSec + progress.
+    """
+    queue_service.enqueue(_track(track_id="t-dur", title="Timed"))
+    queue_service.pop_next()
+    # Idle nowPlaying (pre-play) has no progress payload yet.
+    # RU: Idle nowPlaying (до play) ещё без progress.
+    assert queue_service.snapshot()["progress"] is None
+
+    fixed_now = 1_700_000_100.0
+    monkeypatch.setattr("queue_service.time.time", lambda: fixed_now)
+    assert queue_service.set_now_playing_timing(
+        duration_sec=120.0,
+        started_at=fixed_now - 42.5,
+    )
+    snap = queue_service.snapshot()
+    np = snap["nowPlaying"]
+    assert np["trackId"] == "t-dur"
+    assert np["durationSec"] == 120.0
+    assert np["startedAt"] == fixed_now - 42.5
+    assert np["elapsedSec"] == pytest.approx(42.5)
+    assert snap["progress"] == {
+        "trackId": "t-dur",
+        "title": "Timed",
+        "elapsedSec": pytest.approx(42.5),
+        "durationSec": 120.0,
+        "startedAt": fixed_now - 42.5,
+    }
+
+    # Elapsed clamps to duration so late polls cannot overshoot.
+    # RU: Elapsed ограничивается duration, чтобы поздний опрос не ушёл за конец.
+    monkeypatch.setattr("queue_service.time.time", lambda: fixed_now + 500)
+    assert queue_service.snapshot()["nowPlaying"]["elapsedSec"] == 120.0
+
+
+def test_set_now_playing_timing_noop_when_idle(queue_service: QueueService):
+    """Timing stamp returns False when nothing is now-playing.
+    RU: Штамп тайминга возвращает False, если сейчас ничего не играет.
+    """
+    assert queue_service.set_now_playing_timing(duration_sec=10.0) is False
+    assert queue_service.snapshot()["progress"] is None
+
+
 def test_clear_now_playing_skips_notify_when_already_clear(queue_service: QueueService):
     """Redundant clear_now_playing must not notify (avoids pump Task storms).
     RU: Лишний clear_now_playing не должен notify (без шторма pump Task).

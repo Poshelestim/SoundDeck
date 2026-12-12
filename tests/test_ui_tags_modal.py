@@ -75,6 +75,19 @@ def test_api_helper_merges_json_content_type_header(flask_client):
     assert "fetch(path, { ...rest, headers })" in html
 
 
+def test_now_playing_progress_helpers_in_index(flask_client):
+    """Index shows elapsed/total for now-playing via formatClock / formatProgressLabel.
+    RU: Главная показывает elapsed/total для now-playing через formatClock / formatProgressLabel.
+    """
+    html = _html(flask_client)
+    assert "function formatClock" in html
+    assert "function formatProgressLabel" in html
+    assert "formatProgressLabel(np, data.progress)" in html
+    assert 'class="time"' in html
+    assert "elapsedSec" in html
+    assert "durationSec" in html
+
+
 def test_patch_tags_and_nickname_api_contract(flask_client):
     """PATCH nickname/tags (incl. invalid tags and missing track) via API.
     RU: PATCH никнейма/тегов (включая невалидные теги и отсутствующий трек) через API.

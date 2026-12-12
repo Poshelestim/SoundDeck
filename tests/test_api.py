@@ -237,6 +237,7 @@ def test_queue_endpoints(flask_client):
 
     q = flask_client.get("/api/queue").get_json()
     assert q["nowPlaying"] is None
+    assert q["progress"] is None
     assert q["queue"][0]["itemId"] == item_id
     assert q["queue"][0]["volume"] == 1.0
 
@@ -1018,6 +1019,47 @@ def test_discord_status_without_token(flask_client):
     assert data["discord"]["enabled"] is False
     assert data["discord"]["connected"] is False
     assert data["discord"]["ready"] is False
+    # Idle: both top-level and discord.progress stay null for pollers.
+    # RU: Idle: и top-level, и discord.progress остаются null для опроса.
+    assert data["progress"] is None
+    assert data["discord"]["progress"] is None
+
+
+def test_queue_and_discord_status_expose_now_playing_progress(flask_client, monkeypatch):
+    """Queue + Discord status APIs expose elapsed/total once timing is stamped.
+    RU: API очереди и Discord status отдают elapsed/total после штампа тайминга.
+    """
+    import app as app_module
+
+    track = _upload(flask_client).get_json()["track"]
+    app_module.queue.set_now_playing(
+        {
+            "itemId": "i1",
+            "trackId": track["id"],
+            "title": track["nickname"] or track["title"],
+            "filename": track["filename"],
+            "path": track["path"],
+            "url": track["url"],
+            "volume": 1.0,
+        }
+    )
+    fixed_now = 1_700_000_050.0
+    monkeypatch.setattr("queue_service.time.time", lambda: fixed_now)
+    assert app_module.queue.set_now_playing_timing(
+        duration_sec=200.0,
+        started_at=fixed_now - 33.0,
+    )
+
+    q = flask_client.get("/api/queue").get_json()
+    assert q["nowPlaying"]["elapsedSec"] == pytest.approx(33.0)
+    assert q["nowPlaying"]["durationSec"] == 200.0
+    assert q["progress"]["elapsedSec"] == pytest.approx(33.0)
+    assert q["progress"]["durationSec"] == 200.0
+    assert q["progress"]["trackId"] == track["id"]
+
+    status = flask_client.get("/api/discord/status").get_json()
+    assert status["progress"]["durationSec"] == 200.0
+    assert status["discord"]["progress"]["elapsedSec"] == pytest.approx(33.0)
 
 
 def test_discord_guilds_empty_without_token(flask_client):
