@@ -186,6 +186,9 @@ def test_queue_endpoints(flask_client):
 def test_queue_random_empty_library(flask_client):
     """POST /api/queue/random returns 404 when the library has no tracks.
     RU: POST /api/queue/random возвращает 404, если в библиотеке нет треков.
+
+    Also asserts the queue stays empty (no phantom enqueue on failure).
+    RU: Также проверяет, что очередь остаётся пустой (без фантомного enqueue при ошибке).
     """
     res = flask_client.post("/api/queue/random", json={})
     assert res.status_code == 404
@@ -198,6 +201,9 @@ def test_queue_random_empty_library(flask_client):
 def test_queue_random_enqueues_uniform_choice(flask_client, monkeypatch):
     """POST /api/queue/random enqueues random.choice(list_tracks()) like normal enqueue.
     RU: POST /api/queue/random ставит в очередь random.choice(list_tracks()) как обычный enqueue.
+
+    Monkeypatches random.choice so CI asserts the exact picked trackId/title/volume.
+    RU: Патчит random.choice, чтобы CI проверял точные trackId/title/volume выбранного трека.
     """
     a = _upload(flask_client, nickname="A").get_json()["track"]
     b = _upload(flask_client, nickname="B").get_json()["track"]
@@ -232,6 +238,9 @@ def test_queue_random_enqueues_uniform_choice(flask_client, monkeypatch):
 def test_queue_random_button_in_index(flask_client):
     """Queue panel exposes «Случайный» wired to POST /api/queue/random.
     RU: Панель очереди показывает «Случайный», привязанный к POST /api/queue/random.
+
+    Contract: button id, RU label, EN title tooltip, and fetch path in the handler.
+    RU: Контракт: id кнопки, RU-подпись, EN title-подсказка и путь fetch в обработчике.
     """
     html = flask_client.get("/").data.decode("utf-8")
     assert 'id="btn-random"' in html

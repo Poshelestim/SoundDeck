@@ -310,6 +310,7 @@
           <h2>Очередь Discord</h2>
           <div id="now-playing" class="now"><span>Сейчас: —</span></div>
           <div class="row" style="margin-bottom: 10px;">
+            <!-- Random enqueue: POST /api/queue/random. RU: Случайный трек в очередь. -->
             <button id="btn-random" class="primary" type="button" title="Random">Случайный</button>
             <button id="btn-skip" type="button">Skip</button>
             <button id="btn-stop" class="danger" type="button">Stop</button>
@@ -796,7 +797,9 @@
     };
     /**
      * Enqueue one uniform-random library track via POST /api/queue/random.
+     * Refreshes the queue panel; empty library surfaces the API error via toast.
      * RU: Ставит в очередь один равномерно случайный трек через POST /api/queue/random.
+     * Обновляет панель очереди; пустая библиотека показывает ошибку API через toast.
      */
     document.getElementById("btn-random").onclick = async () => {
       try {
