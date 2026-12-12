@@ -485,7 +485,8 @@
               <input id="auto-fill-queue" type="checkbox">
               <span>Автозаполнение очереди</span>
             </label>
-            <p class="hint" style="margin:6px 0 0;">Когда очередь пуста и трек закончился — случайные треки из библиотеки до лимита (15). Учитывает выбранные теги фильтра.</p>
+            <p class="hint" style="margin:6px 0 0;">Когда pending пуст (после конца трека, Clear или включения) — случайные треки до лимита (15). Учитывает выбранные теги фильтра; пустой фильтр = вся библиотека.</p>
+            <p id="auto-fill-tags-hint" class="hint" style="margin:4px 0 0;" hidden></p>
           </div>
         </section>
 
@@ -1147,7 +1148,20 @@
         });
         const next = data.settings?.autoFillQueue ?? data.autoFillQueue;
         e.target.checked = !!next;
-        toast(next ? "Автозаполнение очереди: вкл" : "Автозаполнение очереди: выкл");
+        renderAutoFillTagsHint(data.settings?.autoFillTags ?? data.autoFillTags);
+        if (!next) {
+          toast("Автозаполнение очереди: выкл");
+        } else {
+          const n = data.autoFillEnqueued;
+          if (typeof n === "number" && n > 0) {
+            toast(`Автозаполнение: вкл, в очередь +${n}`);
+            await refreshQueue();
+          } else if (selectedFilterTags.length) {
+            toast("Автозаполнение: вкл (нет треков по выбранным тегам или очередь уже не пуста)");
+          } else {
+            toast("Автозаполнение очереди: вкл");
+          }
+        }
       } catch (err) {
         e.target.checked = !enabled;
         toast(err.message, true);
@@ -1254,13 +1268,34 @@
       const toggle = document.getElementById("auto-fill-queue");
       if (!toggle || !toggle.checked) return;
       try {
-        await api("/api/settings", {
+        const data = await api("/api/settings", {
           method: "PATCH",
           body: JSON.stringify({ autoFillTags: selectedFilterTags.slice() }),
         });
+        renderAutoFillTagsHint(data.settings?.autoFillTags ?? data.autoFillTags);
       } catch (e) {
         toast(e.message, true);
       }
+    }
+
+    /**
+     * Show which OR-tags the server uses for auto-fill (may differ from chips after reload).
+     * RU: Показывает OR-теги сервера для auto-fill (после reload могут отличаться от чипов).
+     */
+    function renderAutoFillTagsHint(tags) {
+      const el = document.getElementById("auto-fill-tags-hint");
+      if (!el) return;
+      const list = Array.isArray(tags) ? tags.filter(Boolean) : [];
+      const on = !!document.getElementById("auto-fill-queue")?.checked;
+      if (!on) {
+        el.hidden = true;
+        el.textContent = "";
+        return;
+      }
+      el.hidden = false;
+      el.textContent = list.length
+        ? `Фильтр автозаполнения: ${list.join(", ")}`
+        : "Фильтр автозаполнения: вся библиотека";
     }
 
     /**
@@ -1283,6 +1318,7 @@
       if (fillToggle && typeof data.settings?.autoFillQueue === "boolean") {
         fillToggle.checked = data.settings.autoFillQueue;
       }
+      renderAutoFillTagsHint(data.settings?.autoFillTags);
     }
 
     async function boot() {

@@ -305,20 +305,50 @@ class DiscordBotService:
         RU: Запускает воспроизведение при изменении очереди, если бот в VC и простаивает.
 
         While Stop/hold gates the pump, remember the wake so enqueue is not lost.
+        Only when something is actually pending — Stop's own clear must not arm a wake,
+        or auto-fill would restart playback right after Stop (SOU-45).
         RU: Пока Stop/hold блокирует pump, запоминаем wake, чтобы enqueue не потерялся.
+        Только если pending реально есть — clear от самого Stop не должен ставить wake,
+        иначе auto-fill сразу после Stop снова запустит воспроизведение (SOU-45).
+
+        Also top up an empty pending list even while a track is still playing when
+        auto-fill is on (clear / last-item pop). Stall-only idle pump left the UI
+        queue empty for the rest of the current track (SOU-45).
+        RU: Также дозаполняет пустой pending даже пока трек ещё играет, если
+        auto-fill вкл (clear / pop последнего). Только idle-pump оставлял очередь
+        в UI пустой до конца текущего трека (SOU-45).
         """
         if not self.enabled or not self._loop or not self._ready.is_set():
             return
         if self._stop_requested:
-            self._wake_after_stop = True
+            if self.queue.has_pending():
+                self._wake_after_stop = True
             return
         if self._hold_advance:
             # Delete/release holds advance; remember wake for post-unlink nudge.
             # RU: Delete/release держит advance; запоминаем wake для nudge после unlink.
-            self._wake_after_stop = True
+            if self.queue.has_pending():
+                self._wake_after_stop = True
             return
+        if not self.queue.has_pending():
+            try_autofill_empty_queue(self.queue, self.sounds)
         if self._voice and self._voice.is_connected() and not self._voice.is_playing():
             self._schedule_pump()
+
+    def request_autofill(self) -> int:
+        """Apply empty-queue auto-fill now and wake idle playback if connected.
+        RU: Сейчас же применяет автозаполнение пустой очереди и будит idle playback.
+
+        Used when the operator enables auto-fill via PATCH /api/settings so an
+        already-idle (or mid-track empty pending) session does not wait for the
+        next natural stall. Returns how many tracks were enqueued.
+        RU: Нужен когда оператор включает auto-fill через PATCH /api/settings, чтобы
+        уже idle (или mid-track с пустым pending) сеанс не ждал следующего stall.
+        Возвращает число поставленных треков.
+        """
+        filled = try_autofill_empty_queue(self.queue, self.sounds)
+        self.nudge_playback()
+        return filled
 
     def status(self) -> dict[str, Any]:
         """Build a JSON-friendly Discord status snapshot for the UI/API.
