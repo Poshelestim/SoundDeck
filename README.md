@@ -211,38 +211,36 @@ Multi-stage image: **Python 3.12** via [astral-sh/uv](https://github.com/astral-
 
 Образ: **Python 3.12** через [astral-sh/uv](https://github.com/astral-sh/uv), FFmpeg + libopus в runtime, зависимости через `uv pip` из `requirements.txt`. См. `Dockerfile` и `.dockerignore`.
 
-### Build locally / Локальная сборка
+### Docker Compose (preferred) / Docker Compose (предпочтительно)
+
+Single **directory** volume `./data` → `/data` for SQLite + uploads + backgrounds (avoids the missing-file bind-mount footgun). Token via `.env` / `${DISCORD_TOKEN}`.
+
+Один **каталог** `./data` → `/data` для SQLite + uploads + backgrounds. Токен через `.env` / `${DISCORD_TOKEN}`.
 
 ```bash
-# Host paths must exist *before* file bind-mounts (missing file → Docker creates a
-# directory at the mount point → SQLite "unable to open database file").
-# Host-пути должны существовать *до* file bind-mount (нет файла → Docker создаёт
-# каталог → SQLite "unable to open database file").
-mkdir -p uploads backgrounds
-touch sounddeck.db
-
-docker build -t sounddeck .
-docker run --rm -p 5000:5000 --env-file .env \
-  -v "$(pwd)/uploads:/app/uploads" \
-  -v "$(pwd)/backgrounds:/app/backgrounds" \
-  -v "$(pwd)/sounddeck.db:/app/sounddeck.db" \
-  sounddeck
+cp .env.example .env   # set DISCORD_TOKEN=
+mkdir -p data
+docker compose up -d --build
 ```
 
-Open `http://127.0.0.1:5000`. Image sets `FLASK_HOST=0.0.0.0`. Pass `DISCORD_TOKEN` via `--env-file` / `-e` (never bake secrets into the image).
-
-**Volumes / Тома (required for persistence):**
-
-| Mount | Purpose |
-|-------|---------|
-| `uploads` → `/app/uploads` | Audio files |
-| `backgrounds` → `/app/backgrounds` | Rotating UI backgrounds (optional) |
-| `sounddeck.db` → `/app/sounddeck.db` | SQLite metadata (**host file must exist** — `touch` first) |
-
-Alternative: mount one data directory; set `SOUNDDECK_*` so the entrypoint and app share paths (parents are `mkdir -p`'d automatically):
+UI: `http://127.0.0.1:5000`. See `docker-compose.yml`. GHCR image without rebuilding:
 
 ```bash
+IMAGE=ghcr.io/poshelestim/sounddeck:latest docker compose up -d
+```
+
+| Path in `./data` | Container |
+|------------------|-----------|
+| `sounddeck.db` | `/data/sounddeck.db` (`SOUNDDECK_DB_PATH`) |
+| `uploads/` | `/data/uploads` |
+| `backgrounds/` | `/data/backgrounds` |
+
+### `docker run` (manual) / ручной `docker run`
+
+```bash
+# Prefer a directory volume (same layout as Compose):
 mkdir -p data
+docker build -t sounddeck .
 docker run --rm -p 5000:5000 --env-file .env \
   -e SOUNDDECK_UPLOAD_DIR=/data/uploads \
   -e SOUNDDECK_BACKGROUNDS_DIR=/data/backgrounds \
@@ -250,6 +248,10 @@ docker run --rm -p 5000:5000 --env-file .env \
   -v "$(pwd)/data:/data" \
   sounddeck
 ```
+
+Legacy **file** bind-mount of `sounddeck.db` still works only if the host file already exists (`touch` first). Missing host file → Docker creates a **directory** → SQLite fails.
+
+Устаревший mount **файла** `sounddeck.db` работает только если файл на host уже есть (`touch`). Нет файла → Docker создаёт **каталог** → SQLite падает.
 
 ### Pull from GHCR (VPS) / Скачать из GHCR
 
@@ -282,23 +284,30 @@ CI публикует образ при каждом push в `main` и на git-
 
 3. **Run on a VPS / Запуск на VPS**
 
-   ```bash
-   # Prepare host dirs + .env with DISCORD_TOKEN (never commit secrets).
-   # touch sounddeck.db BEFORE the file bind-mount (or SQLite cannot open it).
-   mkdir -p uploads backgrounds
-   touch sounddeck.db
-   # cp .env.example .env  && edit DISCORD_TOKEN
+   Preferred — Compose + directory volume (from a checkout that includes `docker-compose.yml`):
 
+   ```bash
+   cp .env.example .env   # set DISCORD_TOKEN=
+   mkdir -p data
+   IMAGE=ghcr.io/poshelestim/sounddeck:latest docker compose up -d
+   ```
+
+   Or manual `docker run` with the same `/data` layout:
+
+   ```bash
+   mkdir -p data
+   # cp .env.example .env  && edit DISCORD_TOKEN
    docker run -d --name sounddeck --restart unless-stopped \
      -p 5000:5000 \
      --env-file .env \
-     -v "$(pwd)/uploads:/app/uploads" \
-     -v "$(pwd)/backgrounds:/app/backgrounds" \
-     -v "$(pwd)/sounddeck.db:/app/sounddeck.db" \
+     -e SOUNDDECK_UPLOAD_DIR=/data/uploads \
+     -e SOUNDDECK_BACKGROUNDS_DIR=/data/backgrounds \
+     -e SOUNDDECK_DB_PATH=/data/sounddeck.db \
+     -v "$(pwd)/data:/data" \
      ghcr.io/poshelestim/sounddeck:latest
    ```
 
-   UI: `http://<host>:5000`. Bind `FLASK_HOST` is already `0.0.0.0` in the image. The image entrypoint runs `mkdir -p` for uploads/backgrounds/DB parent and exits with a clear error if the DB path is a directory (classic missing-host-file bind-mount).
+   UI: `http://<host>:5000`. `FLASK_HOST` is already `0.0.0.0` in the image. Entrypoint `mkdir -p`s data parents and errors clearly if the DB path is a directory.
 
 ## Requirements
 

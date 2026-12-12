@@ -154,6 +154,8 @@ backgrounds/*
 !backgrounds/README.md
 sounddeck.db
 sounddeck.db-*
+# Docker Compose preferred data volume (./data → /data).
+data/
 
 # Spyder project settings
 .spyderproject
