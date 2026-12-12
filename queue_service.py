@@ -289,6 +289,80 @@ class QueueService:
             self._notify()
         return removed
 
+    def move(self, item_id: str, to_index: int) -> bool:
+        """Move one pending queue item to a new 0-based index; notify if order changed.
+        RU: Перемещает один ожидающий элемент на новый 0-based индекс; notify при смене порядка.
+
+        Only the pending list is reorderable — now-playing is not an index target.
+        Returns False when ``itemId`` is not in the pending queue.
+        ``to_index`` is clamped into ``[0, len(queue) - 1]`` after the item is
+        removed from its current slot (so callers may pass any int).
+
+        RU: Переупорядочивается только pending — now-playing не целевой индекс.
+        False, если ``itemId`` нет в ожидающей очереди.
+        ``to_index`` ограничивается ``[0, len(queue) - 1]`` после извлечения
+        элемента из текущего слота (вызывающий может передать любой int).
+        """
+        found, changed = self._relocate(item_id, to_index=to_index)
+        if changed:
+            self._notify()
+        return found
+
+    def move_relative(self, item_id: str, delta: int) -> bool:
+        """Move one pending item by a relative step (e.g. -1 up / +1 down).
+        RU: Сдвигает один pending-элемент на относительный шаг (напр. -1 вверх / +1 вниз).
+
+        Looks up the current index under the same lock as the relocate so UI
+        up/down cannot race with another reorder. Missing itemId → False.
+        Boundary steps clamp (already at head + up → no-op, no notify).
+
+        RU: Ищет текущий индекс под тем же lock, что relocate, чтобы UI
+        вверх/вниз не гонялся с другой перестановкой. Нет itemId → False.
+        Шаги у края clamp'ятся (уже голова + вверх → no-op без notify).
+        """
+        try:
+            step = int(delta)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("delta must be an integer") from exc
+        found, changed = self._relocate(item_id, delta=step)
+        if changed:
+            self._notify()
+        return found
+
+    def _relocate(
+        self,
+        item_id: str,
+        *,
+        to_index: int | None = None,
+        delta: int | None = None,
+    ) -> tuple[bool, bool]:
+        """Relocate under lock. Returns (found, changed).
+        RU: Переставляет под lock. Возвращает (found, changed).
+        """
+        with self._lock:
+            index = next(
+                (i for i, item in enumerate(self._items) if item["itemId"] == item_id),
+                None,
+            )
+            if index is None:
+                return False, False
+            if delta is not None:
+                target: int = index + int(delta)
+            else:
+                try:
+                    target = int(to_index)  # type: ignore[arg-type]
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("to_index must be an integer") from exc
+            item = self._items.pop(index)
+            # Clamp after pop so len is the last valid insert position.
+            # RU: Clamp после pop — len последний допустимый индекс вставки.
+            if target < 0:
+                target = 0
+            elif target > len(self._items):
+                target = len(self._items)
+            self._items.insert(target, item)
+            return True, target != index
+
     def clear(self, *, clear_now_playing: bool = False) -> None:
         """Clear pending items; optionally also clear now-playing.
         RU: Очищает ожидающие элементы; опционально также now-playing.

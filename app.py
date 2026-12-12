@@ -706,6 +706,50 @@ def _register_routes(flask_app: Flask) -> None:
             return _error("Queue item not found", 404)
         return jsonify({"ok": True, **queue.snapshot()})
 
+    @flask_app.post("/api/queue/<item_id>/move")
+    def api_queue_move(item_id: str):
+        """Reorder one pending queue item (SOU-43): absolute index or up/down.
+        RU: Меняет порядок одного ожидающего элемента (SOU-43): абсолютный индекс или вверх/вниз.
+
+        JSON body (one of):
+          - ``{ "toIndex": N }`` — 0-based target in the pending queue
+          - ``{ "direction": "up" | "down" }`` — one step toward head/tail
+
+        Now-playing is not reorderable. Missing ``itemId`` → 404.
+        Out-of-range targets clamp (boundary up/down is a successful no-op).
+
+        RU: JSON-тело (одно из):
+          - ``{ "toIndex": N }`` — 0-based цель в ожидающей очереди
+          - ``{ "direction": "up" | "down" }`` — один шаг к голове/хвосту
+
+        Now-playing не переставляется. Нет ``itemId`` → 404.
+        Цели за пределами clamp'ятся (up/down у края — успешный no-op).
+        """
+        data = request.get_json(silent=True) or {}
+        direction = data.get("direction")
+        try:
+            if direction is not None:
+                direction = str(direction).strip().lower()
+                if direction not in ("up", "down"):
+                    return _error('direction must be "up" or "down"')
+                # Relative move keeps index lookup + mutate under one lock.
+                # RU: Относительный сдвиг держит поиск индекса + мутацию под одним lock.
+                moved = queue.move_relative(item_id, -1 if direction == "up" else 1)
+            elif "toIndex" in data or "to_index" in data:
+                raw = data["toIndex"] if "toIndex" in data else data["to_index"]
+                try:
+                    to_index = int(raw)
+                except (TypeError, ValueError):
+                    return _error("toIndex must be an integer")
+                moved = queue.move(item_id, to_index)
+            else:
+                return _error('Provide toIndex or direction ("up"/"down")')
+        except ValueError as exc:
+            return _error(str(exc))
+        if not moved:
+            return _error("Queue item not found", 404)
+        return jsonify({"ok": True, **queue.snapshot()})
+
     @flask_app.post("/api/queue/clear")
     def api_queue_clear():
         """Clear pending queue items without stopping now-playing.

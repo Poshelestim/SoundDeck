@@ -346,6 +346,75 @@ def test_queue_endpoints(flask_client):
     assert cleared.get_json()["queue"] == []
 
 
+def test_queue_move_reorders_by_index_and_direction(flask_client):
+    """POST /api/queue/<itemId>/move supports toIndex and direction up/down (SOU-43).
+    RU: POST /api/queue/<itemId>/move поддерживает toIndex и direction up/down (SOU-43).
+
+    Covers happy-path reorder, missing item 404, bad body 400, boundary no-op.
+    RU: Happy-path перестановка, нет элемента 404, плохое тело 400, край no-op.
+    """
+    t1 = _upload(flask_client, filename="one.wav", nickname="One").get_json()["track"]
+    t2 = _upload(flask_client, filename="two.wav", nickname="Two").get_json()["track"]
+    t3 = _upload(flask_client, filename="three.wav", nickname="Three").get_json()["track"]
+    for track in (t1, t2, t3):
+        assert flask_client.post("/api/queue", json={"trackId": track["id"]}).status_code == 201
+
+    q = flask_client.get("/api/queue").get_json()["queue"]
+    assert [i["title"] for i in q] == ["One", "Two", "Three"]
+    a_id, b_id, c_id = q[0]["itemId"], q[1]["itemId"], q[2]["itemId"]
+
+    # Absolute: move first item to the end.
+    # RU: Абсолютно: первый элемент в конец.
+    moved = flask_client.post(f"/api/queue/{a_id}/move", json={"toIndex": 2})
+    assert moved.status_code == 200
+    body = moved.get_json()
+    assert body["ok"] is True
+    assert [i["itemId"] for i in body["queue"]] == [b_id, c_id, a_id]
+
+    # Relative: move former first (now last) up one → middle.
+    # RU: Относительно: бывший первый (сейчас последний) вверх на один → середина.
+    up = flask_client.post(f"/api/queue/{a_id}/move", json={"direction": "up"})
+    assert up.status_code == 200
+    assert [i["itemId"] for i in up.get_json()["queue"]] == [b_id, a_id, c_id]
+
+    down = flask_client.post(f"/api/queue/{a_id}/move", json={"direction": "down"})
+    assert down.status_code == 200
+    assert [i["itemId"] for i in down.get_json()["queue"]] == [b_id, c_id, a_id]
+
+    # Boundary up on head is ok and leaves order unchanged.
+    # RU: Up у головы — ok, порядок без изменений.
+    head_up = flask_client.post(f"/api/queue/{b_id}/move", json={"direction": "up"})
+    assert head_up.status_code == 200
+    assert [i["itemId"] for i in head_up.get_json()["queue"]] == [b_id, c_id, a_id]
+
+    missing = flask_client.post("/api/queue/does-not-exist/move", json={"direction": "up"})
+    assert missing.status_code == 404
+    assert missing.get_json()["ok"] is False
+
+    bad = flask_client.post(f"/api/queue/{b_id}/move", json={})
+    assert bad.status_code == 400
+    assert "toIndex" in bad.get_json()["error"] or "direction" in bad.get_json()["error"]
+
+    bad_dir = flask_client.post(f"/api/queue/{b_id}/move", json={"direction": "sideways"})
+    assert bad_dir.status_code == 400
+
+    bad_idx = flask_client.post(f"/api/queue/{b_id}/move", json={"toIndex": "nope"})
+    assert bad_idx.status_code == 400
+
+
+def test_queue_move_buttons_in_index(flask_client):
+    """Queue rows expose ↑/↓ wired to POST /api/queue/<id>/move (SOU-43).
+    RU: Строки очереди показывают ↑/↓ к POST /api/queue/<id>/move (SOU-43).
+    """
+    html = flask_client.get("/").get_data(as_text=True)
+    assert 'data-act="up"' in html
+    assert 'data-act="down"' in html
+    assert "/api/queue/${item.itemId}/move" in html
+    assert 'JSON.stringify({ direction })' in html
+    assert "Move up / Вверх" in html
+    assert "Move down / Вниз" in html
+
+
 def test_queue_enqueue_rejects_when_full(flask_client):
     """POST /api/queue and /api/queue/random return 409 when pending queue is full.
     RU: POST /api/queue и /api/queue/random возвращают 409 при полной pending-очереди.
