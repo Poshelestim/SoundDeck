@@ -54,6 +54,20 @@ Success: **201** `{"ok": true, "track": {...}}`.
 
 **Loudness (SOU-55):** when the global `autoLoudness` setting is on (`GET`/`PATCH /api/settings`, default **on**), upload measures FFmpeg loudnorm `input_i` and sets `track.volume` toward the global target LUFS **without re-encoding**. Per-upload multipart `autoLoudness` / `auto_loudness` fields are **ignored**.
 
+### `POST /api/tracks/bulk-tags` (SOU-33)
+
+Bulk add or replace tags on many library tracks (multi-select).
+
+JSON body:
+
+| Field | Notes |
+|-------|--------|
+| `trackIds` / `track_ids` | Required; list or comma string (de-duped, order preserved) |
+| `tags` | Required key; list or comma string (may be **empty** for `replace` → clear) |
+| `mode` | `add` (case-insensitive union) or `replace` (**default**; set exact list) |
+
+Missing id → **404** with **no writes**. Success: `{ "ok": true, "tracks": [...], "mode": "add"|"replace" }` (tracks in request order).
+
 ### `PATCH /api/tracks/<track_id>`
 
 JSON body may include `nickname` and/or `tags` (list or comma string) and/or `volume` (`0.0`–`2.0`).
@@ -133,6 +147,7 @@ Batch-recompute library track volumes toward current target LUFS.
 |--------|------|--------|
 | `GET` | `/api/queue` | Snapshot: `pending`, `nowPlaying`, progress fields |
 | `POST` | `/api/queue` | `{ "trackId": "..." }` — enqueue one; pending cap **15** → **409** `queue_full` |
+| `POST` | `/api/queue/batch` | **SOU-33** — see below |
 | `POST` | `/api/queue/random` | Optional tag filter (same OR semantics as tracks list) |
 | `POST` | `/api/queue/<item_id>/move` | `{ "toIndex": N }` or `{ "direction": "up"\|"down" }` |
 | `DELETE` | `/api/queue/<item_id>` | Remove pending item |
@@ -140,6 +155,20 @@ Batch-recompute library track volumes toward current target LUFS.
 | `POST` | `/api/queue/skip` \| `/api/queue/stop` | Skip / stop (+ stop clears queue) |
 
 In-memory only — cleared on process restart.
+
+### `POST /api/queue/batch` (SOU-33)
+
+Enqueue many library tracks **in order** (multi-select).
+
+JSON: `{ "trackIds": ["...", ...] }` (also `track_ids`; list or comma string). Resolves **all** ids first — missing → **404**, nothing enqueued. Then fills pending until the cap (**15**); partial fill is OK.
+
+| Outcome | HTTP | Notes |
+|---------|------|--------|
+| At least one enqueued | **201** | `items`, `enqueued`, `requested`, `skippedDueToCap`, plus queue snapshot |
+| Already full (zero added) | **409** | Same `queue_full` payload as single enqueue |
+| Unknown track id | **404** | Fail-closed before any enqueue |
+
+One queue notify for the whole batch (Discord pump does not wake N times).
 
 ---
 
@@ -209,10 +238,6 @@ GET /api/tracks/suggest-tags?filename=&nickname=
 ```
 
 Response: `{ "ok": true, "suggestedTags": [...], "filename", "nickname" }` — existing library tag spellings matched against filename stem / nickname (case-insensitive tokens). Advisory only; clients must not auto-apply without user confirmation.
-
-### Multi-select batch enqueue / bulk tags — [PR #41](https://github.com/Poshelestim/SoundDeck/pull/41) (open, SOU-33)
-
-Not merged — endpoints (`POST /api/queue/batch`, `POST /api/tracks/bulk-tags`) are **omitted** from this reference until merge.
 
 ---
 
