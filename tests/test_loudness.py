@@ -100,7 +100,10 @@ def test_settings_target_lufs_persists(sound_manager):
     assert sound_manager.get_target_lufs() == pytest.approx(-14.5)
     snap = sound_manager.get_settings()
     assert snap["targetLufs"] == pytest.approx(-14.5)
-    assert snap["defaults"]["autoLoudnessOnUpload"] is True
+    # Global autoLoudness defaults ON (SOU-55).
+    # RU: Глобальный autoLoudness по умолчанию ВКЛ (SOU-55).
+    assert snap["autoLoudness"] is True
+    assert snap["defaults"]["autoLoudness"] is True
 
 
 def test_set_target_lufs_rejects_bad(sound_manager):
@@ -112,16 +115,43 @@ def test_set_target_lufs_rejects_bad(sound_manager):
     assert exc.value.status_code == 400
 
 
+def test_settings_auto_loudness_persists(sound_manager):
+    """autoLoudness persists in SQLite settings (global, not per-track).
+    RU: autoLoudness сохраняется в SQLite settings (глобально, не per-track).
+    """
+    from sound_manager import SoundManager
+
+    assert sound_manager.get_auto_loudness() is True
+    assert sound_manager.set_auto_loudness(False) is False
+    assert sound_manager.get_auto_loudness() is False
+    again = SoundManager(
+        upload_dir=sound_manager.upload_dir,
+        db_path=sound_manager.db_path,
+    )
+    assert again.get_auto_loudness() is False
+    assert again.set_auto_loudness(True) is True
+    assert again.get_settings()["autoLoudness"] is True
+
+
+def test_set_auto_loudness_rejects_bad(sound_manager):
+    """Invalid autoLoudness raises SoundManagerError 400.
+    RU: Некорректный autoLoudness даёт SoundManagerError 400.
+    """
+    with pytest.raises(SoundManagerError) as exc:
+        sound_manager.set_auto_loudness("maybe")
+    assert exc.value.status_code == 400
+
+
 def test_add_track_auto_loudness_sets_volume(sound_manager, wav_file_storage):
-    """auto_loudness=True writes suggested volume without touching the file bytes.
-    RU: auto_loudness=True пишет suggested volume, не трогая байты файла.
+    """Global autoLoudness ON writes suggested volume without touching file bytes.
+    RU: Глобальный autoLoudness ВКЛ пишет suggested volume, не трогая байты файла.
     """
     sound_manager.set_target_lufs(-16.0)
+    sound_manager.set_auto_loudness(True)
     with patch("loudness.suggest_volume_for_file", return_value=1.25) as suggest:
         track = sound_manager.add_track(
             wav_file_storage("auto.wav"),
             nickname="Auto",
-            auto_loudness=True,
         )
     suggest.assert_called_once()
     assert track["volume"] == pytest.approx(1.25)
@@ -132,14 +162,14 @@ def test_add_track_auto_loudness_sets_volume(sound_manager, wav_file_storage):
 
 
 def test_add_track_without_auto_keeps_default_volume(sound_manager, wav_file_storage):
-    """Without auto_loudness, volume stays at the default 1.0.
-    RU: Без auto_loudness volume остаётся 1.0 по умолчанию.
+    """With global autoLoudness OFF, volume stays at the default 1.0.
+    RU: При глобальном autoLoudness ВЫКЛ volume остаётся 1.0 по умолчанию.
     """
+    sound_manager.set_auto_loudness(False)
     with patch("loudness.suggest_volume_for_file") as suggest:
         track = sound_manager.add_track(
             wav_file_storage("plain.wav"),
             nickname="Plain",
-            auto_loudness=False,
         )
     suggest.assert_not_called()
     assert track["volume"] == 1.0
@@ -149,18 +179,18 @@ def test_add_track_auto_loudness_failure_keeps_default(sound_manager, wav_file_s
     """If measurement fails, upload still succeeds with volume=1.0.
     RU: Если измерение падает, загрузка всё равно успешна с volume=1.0.
     """
+    sound_manager.set_auto_loudness(True)
     with patch("loudness.suggest_volume_for_file", return_value=None):
         track = sound_manager.add_track(
             wav_file_storage("fail.wav"),
             nickname="Fail",
-            auto_loudness=True,
         )
     assert track["volume"] == 1.0
 
 
 def test_api_settings_and_auto_loudness_upload(flask_client):
-    """API: GET/PATCH settings and POST upload with autoLoudness.
-    RU: API: GET/PATCH settings и POST загрузки с autoLoudness.
+    """API: GET/PATCH global autoLoudness; uploads follow the setting (SOU-55).
+    RU: API: GET/PATCH глобального autoLoudness; загрузки следуют настройке (SOU-55).
     """
     import io
 
@@ -171,7 +201,8 @@ def test_api_settings_and_auto_loudness_upload(flask_client):
     body = got.get_json()
     assert body["ok"] is True
     assert body["settings"]["targetLufs"] == DEFAULT_TARGET_LUFS
-    assert body["settings"]["defaults"]["autoLoudnessOnUpload"] is True
+    assert body["settings"]["autoLoudness"] is True
+    assert body["settings"]["defaults"]["autoLoudness"] is True
     # Rotate interval ships in the same settings snapshot (default 45s).
     # RU: Интервал ротации в том же снимке settings (по умолчанию 45 с).
     assert body["settings"]["backgroundRotateSeconds"] == 45
@@ -183,38 +214,58 @@ def test_api_settings_and_auto_loudness_upload(flask_client):
     missing = flask_client.patch("/api/settings", json={})
     assert missing.status_code == 400
 
-    # suggest_volume_for_file is imported inside add_track — patch the module.
-    # RU: suggest_volume_for_file импортируется внутри add_track — патчим модуль.
+    # Default ON: upload measures loudness from the global setting (ignore form field).
+    # RU: По умолчанию ВКЛ: загрузка меряет громкость из глобальной настройки (form игнор).
     with patch("loudness.suggest_volume_for_file", return_value=0.75):
         created = flask_client.post(
             "/api/tracks",
             data={
                 "file": (io.BytesIO(make_wav_bytes(seed="norm.wav")), "norm.wav"),
                 "nickname": "Norm",
-                "autoLoudness": "1",
+                # Stale per-upload field must not override the global setting.
+                # RU: Устаревшее per-upload поле не должно перекрывать глобальную настройку.
+                "autoLoudness": "0",
             },
             content_type="multipart/form-data",
         )
     assert created.status_code == 201
     assert created.get_json()["track"]["volume"] == pytest.approx(0.75)
 
-    plain = flask_client.post(
-        "/api/tracks",
-        data={
-            "file": (io.BytesIO(make_wav_bytes(seed="plain.wav")), "plain.wav"),
-            "nickname": "Plain",
-            "autoLoudness": "0",
-        },
-        content_type="multipart/form-data",
-    )
+    # Turn OFF globally — next upload keeps volume 1.0 even if form says 1.
+    # RU: Глобально ВЫКЛ — следующая загрузка оставляет volume 1.0, даже если form=1.
+    off = flask_client.patch("/api/settings", json={"autoLoudness": False})
+    assert off.status_code == 200
+    assert off.get_json()["settings"]["autoLoudness"] is False
+    assert off.get_json()["autoLoudness"] is False
+
+    with patch("loudness.suggest_volume_for_file") as suggest:
+        plain = flask_client.post(
+            "/api/tracks",
+            data={
+                "file": (io.BytesIO(make_wav_bytes(seed="plain.wav")), "plain.wav"),
+                "nickname": "Plain",
+                "autoLoudness": "1",
+            },
+            content_type="multipart/form-data",
+        )
+    suggest.assert_not_called()
     assert plain.status_code == 201
     assert plain.get_json()["track"]["volume"] == 1.0
+
+    # Snake_case alias works for PATCH.
+    # RU: Snake_case алиас работает для PATCH.
+    snake = flask_client.patch("/api/settings", json={"auto_loudness": True})
+    assert snake.status_code == 200
+    assert snake.get_json()["settings"]["autoLoudness"] is True
 
 
 def test_recompute_all_volumes(sound_manager, wav_file_storage):
     """recompute_all_volumes rewrites track volumes toward the current target.
     RU: recompute_all_volumes переписывает volume треков под текущую цель.
     """
+    # Disable auto-loudness so insert volume stays 1.0 without mocking measure.
+    # RU: Выключаем авторегулировку, чтобы volume при insert остался 1.0 без мока.
+    sound_manager.set_auto_loudness(False)
     a = sound_manager.add_track(wav_file_storage("a.wav"), nickname="A")
     b = sound_manager.add_track(wav_file_storage("b.wav"), nickname="B")
     sound_manager.update_volume(a["id"], 1.0)
@@ -253,12 +304,14 @@ def test_api_recompute_volumes_updates_queue(flask_client):
 
     from tests.helpers import make_wav_bytes
 
+    # Off during create so upload does not call measure before recompute.
+    # RU: Выкл при create, чтобы upload не вызывал measure до recompute.
+    flask_client.patch("/api/settings", json={"autoLoudness": False})
     created = flask_client.post(
         "/api/tracks",
         data={
             "file": (io.BytesIO(make_wav_bytes(seed="batch.wav")), "batch.wav"),
             "nickname": "Batch",
-            "autoLoudness": "0",
         },
         content_type="multipart/form-data",
     )
@@ -279,18 +332,21 @@ def test_api_recompute_volumes_updates_queue(flask_client):
 
 
 def test_ui_exposes_auto_loudness_and_target_controls(flask_client):
-    """Index HTML exposes auto-loudness checkbox (default on) and target LUFS.
-    RU: HTML главной содержит checkbox авторегулировки (по умолчанию вкл) и цель LUFS.
+    """Index HTML exposes global auto-loudness in settings (not upload form).
+    RU: HTML: глобальная авторегулировка в settings (не в форме загрузки).
     """
     html = flask_client.get("/").data.decode("utf-8")
     assert 'id="auto-loudness"' in html
-    assert "checked" in html
-    assert "авторегулировка громкости" in html
+    assert "Авторегулировка громкости при загрузке" in html
     assert 'id="target-lufs"' in html
     assert 'min="-50"' in html
     assert 'max="0"' in html
     assert 'id="btn-save-target-lufs"' in html
     assert 'id="btn-recompute-volumes"' in html
     assert "/api/settings/recompute-volumes" in html
-    assert 'fd.set("autoLoudness"' in html
+    # Upload form no longer sends per-track autoLoudness (SOU-55).
+    # RU: Форма загрузки больше не шлёт per-track autoLoudness (SOU-55).
+    assert 'fd.set("autoLoudness"' not in html
+    assert 'name="autoLoudness"' not in html
+    assert "autoLoudness: enabled" in html or 'JSON.stringify({ autoLoudness:' in html
     assert "/api/settings" in html

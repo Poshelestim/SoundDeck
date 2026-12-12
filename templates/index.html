@@ -446,15 +446,8 @@
             <label for="tags">Теги (через запятую, необязательно)</label>
             <input id="tags" name="tags" type="text" placeholder="sfx, meme, intro">
           </div>
-          <div class="row" style="align-items:center;">
-            <!-- Default ON: meme/sfx packs vary wildly; opt out per upload if needed.
-                 RU: По умолчанию ВКЛ: громкость мемов/sfx гуляет; снять галочку можно на загрузке. -->
-            <label for="auto-loudness" style="display:flex;gap:8px;align-items:center;color:var(--text);cursor:pointer;">
-              <input id="auto-loudness" name="autoLoudness" type="checkbox" value="1" checked>
-              авторегулировка громкости
-            </label>
-          </div>
-          <p class="hint" style="margin:0 0 8px;">При включении измеряет LUFS (FFmpeg) и ставит volume под глобальную цель — без перекодирования.</p>
+          <!-- Auto-loudness lives in Discord settings (global SOU-55), not per upload.
+               RU: Авторегулировка — в настройках Discord (глобально SOU-55), не на загрузке. -->
           <div class="row">
             <button id="btn-upload" class="primary" type="submit">Добавить</button>
           </div>
@@ -542,7 +535,14 @@
             <div class="row" style="margin-top:8px;">
               <button id="btn-recompute-volumes" class="primary" type="button">Пересчитать все</button>
             </div>
-            <p class="hint" style="margin:6px 0 0;">Новые загрузки с авторегулировкой берут цель сразу. «Пересчитать все» заново меряет LUFS и обновляет volume у существующих треков (без перекодирования).</p>
+            <p class="hint" style="margin:6px 0 0;">«Пересчитать все» заново меряет LUFS и обновляет volume у существующих треков (без перекодирования).</p>
+            <!-- Global auto-loudness on upload (SOU-55); persisted in SQLite settings.
+                 RU: Глобальная авторегулировка при загрузке (SOU-55); в SQLite settings. -->
+            <label class="row" style="margin-top:12px;align-items:center;gap:8px;cursor:pointer;">
+              <input id="auto-loudness" type="checkbox" checked>
+              <span>Авторегулировка громкости при загрузке</span>
+            </label>
+            <p class="hint" style="margin:6px 0 0;">Глобально для всех новых загрузок: измеряет LUFS (FFmpeg) и ставит volume под цель выше — без перекодирования. Не настраивается на каждый трек.</p>
             <!-- Background rotate interval (persisted in SQLite settings).
                  RU: Интервал смены фонов (хранится в SQLite settings). -->
             <label for="bg-rotate-seconds" style="margin-top:12px;display:block;">Интервал смены фона (сек)</label>
@@ -1402,19 +1402,15 @@
     document.getElementById("upload-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
-      const autoLoudness = document.getElementById("auto-loudness");
-      // Unchecked checkboxes are omitted from FormData — send explicit 0/1.
-      // RU: Снятый checkbox не попадает в FormData — шлём явный 0/1.
-      fd.set("autoLoudness", autoLoudness && autoLoudness.checked ? "1" : "0");
+      // Loudness uses global settings.autoLoudness (SOU-55) — not a form field.
+      // RU: Громкость из глобального settings.autoLoudness (SOU-55) — не поле формы.
       if (uploadSubmitBtn) uploadSubmitBtn.disabled = true;
       setUploadProgress({ phase: "upload", ratio: 0 });
       try {
         // XHR (not fetch): need upload.onprogress for byte %; then processing until JSON.
         // RU: XHR (не fetch): нужен upload.onprogress для % байтов; затем обработка до JSON.
         await uploadTrackWithProgress(fd, { onProgress: setUploadProgress });
-        const keepAuto = autoLoudness ? autoLoudness.checked : true;
         e.target.reset();
-        if (autoLoudness) autoLoudness.checked = keepAuto;
         await refreshTracks();
         toast("Трек добавлен");
       } catch (err) {
@@ -1462,6 +1458,24 @@
         applyBackgroundRotateSeconds(next != null ? next : input.value, { restart: true });
         toast(`Интервал фона: ${Math.round(bgRotateMs / 1000)} с`);
       } catch (e) { toast(e.message, true); }
+    };
+
+    // Toggle global upload auto-loudness (SOU-55); persisted via PATCH /api/settings.
+    // RU: Глобальная авторегулировка при загрузке (SOU-55); сохраняется через PATCH /api/settings.
+    document.getElementById("auto-loudness").onchange = async (e) => {
+      const enabled = !!e.target.checked;
+      try {
+        const data = await api("/api/settings", {
+          method: "PATCH",
+          body: JSON.stringify({ autoLoudness: enabled }),
+        });
+        const next = data.settings?.autoLoudness ?? data.autoLoudness;
+        e.target.checked = !!next;
+        toast(next ? "Авторегулировка: вкл" : "Авторегулировка: выкл");
+      } catch (err) {
+        e.target.checked = !enabled;
+        toast(err.message, true);
+      }
     };
 
     // Toggle empty-queue auto-fill; snapshot current tag filter when enabling.
@@ -1719,8 +1733,8 @@
     }
 
     /**
-     * Load LUFS, background rotate, auto-fill, and auto-loudness default from /api/settings.
-     * RU: Грузит LUFS, интервал фонов, автозаполнение и default авторегулировки из /api/settings.
+     * Load LUFS, background rotate, auto-fill, and global autoLoudness from /api/settings.
+     * RU: Грузит LUFS, интервал фонов, автозаполнение и глобальный autoLoudness из /api/settings.
      * Applies rotate seconds and restarts the timer when the value changes.
      * RU: Применяет секунды ротации и перезапускает таймер при смене значения.
      */
@@ -1729,9 +1743,10 @@
       const input = document.getElementById("target-lufs");
       const target = data.settings?.targetLufs;
       if (input && target != null) input.value = String(target);
-      const autoDefault = data.settings?.defaults?.autoLoudnessOnUpload;
       const auto = document.getElementById("auto-loudness");
-      if (auto && typeof autoDefault === "boolean") auto.checked = autoDefault;
+      if (auto && typeof data.settings?.autoLoudness === "boolean") {
+        auto.checked = data.settings.autoLoudness;
+      }
       const rotate = data.settings?.backgroundRotateSeconds;
       if (rotate != null) applyBackgroundRotateSeconds(rotate, { restart: true });
       const fillToggle = document.getElementById("auto-fill-queue");

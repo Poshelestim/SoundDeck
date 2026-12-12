@@ -52,7 +52,7 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 | `sound_manager.py` | SQLite tracks, upload/rename/tags/volume, tag filter + sort, loudness recompute hooks, unlink-before-commit delete |
 | `queue_service.py` | In-memory queue + nowPlaying; title/volume updates; progress fields; idle notify coalesce for pump |
 | `bot.py` | DiscordBotService: join/play/skip/stop, auto-leave empty VC, volume via PCM transform, duration probe at play, `_schedule_pump` coalesce, `release_current_for_delete`, `_ensure_opus`, FFmpeg `-nostdin`/`-vn` |
-| `loudness.py` | FFmpeg loudnorm / LUFS helpers; upload auto-adjust; batch recompute |
+| `loudness.py` | FFmpeg loudnorm / LUFS helpers; global upload autoLoudness (settings); batch recompute |
 | `media_duration.py` | ffprobe duration probe for now-playing elapsed/total |
 | `templates/index.html` | UI: library filter/sort chips, volume/LUFS, random, queue, askText modal, ▶ preview vs «В очередь», now-playing time |
 | `tests/` | `test_api`, `test_bot`, `test_queue_service`, `test_sound_manager`, `test_loudness`, `test_media_duration`, `test_four_bugs`, `test_ui_tags_modal` |
@@ -75,6 +75,7 @@ Store (не в git): plan, preferences, test inventory, handoff source in Cursor
 - **RAM / Task storm (PR #11):** empty-queue pump no longer schedules unbounded `create_task` loops; skip queue notify when nowPlaying already clear; `_pump_scheduled` coalesce — fixes RAM balloon on idle VC.
 - **Auto-leave empty VC (PR #12):** debounce Leave on `voice_state_update` and after join when no humans remain (bots-only); avoids mid-move false leaves.
 - **Volume / LUFS (PR #13):** per-track volume in SQLite/API/UI/Discord PCM; upload loudness auto-adjust + global target LUFS (−50..0) + batch «Пересчитать все»; `loudness.py`.
+- **Global autoLoudness (SOU-55):** `autoLoudness` is a SQLite settings toggle (default ON), not per-upload/per-track; PATCH `/api/settings`; upload form checkbox removed.
 - **Random enqueue (PR #14):** «Случайный» API + UI button to enqueue a random library track.
 - **Sort / tag filter (PR #15):** library tag filter chips + sort options; random enqueue respects selected tag filter.
 - **Now-playing duration (PR #16):** ffprobe duration at Discord play start (`media_duration.py`); progress on queue/Discord status APIs; elapsed/total in UI.
