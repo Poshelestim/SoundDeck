@@ -2,19 +2,208 @@
 
 Local Discord soundboard: Flask UI + SQLite library + in-memory queue + discord.py voice playback.
 
-## Quick start
+Локальный Discord soundboard: Flask UI + SQLite-библиотека + очередь в памяти + воспроизведение через discord.py.
 
-```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-# edit .env — set DISCORD_TOKEN (and optional guild/channel defaults)
-python app.py
-```
+## Как запустить / How to run
 
-Open `http://127.0.0.1:5000`.
+Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section expands it for **Windows** and **Linux**.
+
+Краткий чеклист — в `docs/HANDOFF.md` §5. Ниже — развёрнутые шаги для **Windows** и **Linux**.
+
+### Requirements at a glance / Требования кратко
+
+- **Python 3.10+**
+- **FFmpeg on PATH** (Discord voice via `discord.FFmpegPCMAudio`)
+- **Discord bot token** in local `.env` as `DISCORD_TOKEN`
+  - Bot needs **Connect** + **Speak** in the target voice channel
+  - Invite the bot to your guild; pick guild/channel in the UI (or set `DISCORD_*` defaults)
+
+### Windows
+
+1. **Clone / Клонировать**
+
+   ```powershell
+   git clone https://github.com/Poshelestim/SoundDeck.git
+   cd SoundDeck
+   ```
+
+2. **venv**
+
+   ```powershell
+   python -m venv .venv
+   ```
+
+3. **Activate / Активировать**
+
+   ```powershell
+   .\.venv\Scripts\activate
+   ```
+
+4. **Deps / Зависимости**
+
+   ```powershell
+   pip install -r requirements.txt
+   ```
+
+5. **Env / Токен**
+
+   ```powershell
+   copy .env.example .env
+   ```
+
+   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`.
+
+   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`.
+
+   **Do not commit `.env` / secrets. / Не коммитьте `.env` и секреты.**
+
+6. **FFmpeg install / PATH**
+
+   Install FFmpeg so `ffmpeg` is on PATH (needed for Discord playback). Example with WinGet:
+
+   Установите FFmpeg так, чтобы `ffmpeg` был в PATH (нужен для Discord). Пример через WinGet:
+
+   ```powershell
+   winget install --id Gyan.FFmpeg -e
+   ```
+
+   Confirm / Проверка:
+
+   ```powershell
+   ffmpeg -version
+   ```
+
+   If WinGet installed FFmpeg but a new shell still cannot find it, open a **new** terminal (user PATH refresh) or prepend the WinGet `bin` folder to `PATH` for that session. On this machine the package `bin` is typically:
+
+   Если WinGet поставил FFmpeg, но новая оболочка его не видит — откройте **новый** терминал (обновление user PATH) или добавьте папку `bin` WinGet в `PATH` для сессии. На этой машине `bin` пакета обычно:
+
+   `C:\Users\nikit\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.1-full_build\bin`
+
+   Session prepend example / Пример для сессии:
+
+   ```powershell
+   $env:Path = "C:\Users\nikit\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.1-full_build\bin;" + $env:Path
+   ```
+
+7. **Run / Запуск**
+
+   ```powershell
+   python app.py
+   ```
+
+   Open `http://127.0.0.1:5000`. Without `DISCORD_TOKEN`, library + queue UI still work; Discord controls stay disabled.
+
+   Откройте `http://127.0.0.1:5000`. Без `DISCORD_TOKEN` библиотека и очередь в UI работают; Discord-контролы отключены.
+
+8. **Tests / Тесты**
+
+   ```powershell
+   python -m pytest -q --timeout=10
+   ```
+
+   Hermetic / офлайн: temp upload dir + SQLite; Discord client mocked; no token required.
+
+9. **Windows agent-shell FFmpeg PATH (handoff §5 item 7)**
+
+   - **Symptom / Симптом:** Discord bot is **ready**, but play fails after a restart from an agent shell with `ClientException: ffmpeg was not found` (`ffmpeg was not found`).
+   - **Cause / Причина:** WinGet FFmpeg is on the *user* PATH; agent shells often omit user PATH entries.
+   - **Path / Путь (this machine):** `C:\Users\nikit\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.1-full_build\bin`
+   - **Fix / Фикс:** start/restart with machine+user PATH so `ffmpeg` resolves, or prepend that `bin` to `PATH` before `python app.py`:
+
+     ```powershell
+     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+     $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+     $env:Path = "$machinePath;$userPath"
+     python app.py
+     ```
+
+### Linux
+
+1. **Clone / Клонировать**
+
+   ```bash
+   git clone https://github.com/Poshelestim/SoundDeck.git
+   cd SoundDeck
+   ```
+
+2. **venv**
+
+   ```bash
+   python3 -m venv .venv
+   ```
+
+3. **Activate / Активировать**
+
+   ```bash
+   source .venv/bin/activate
+   ```
+
+4. **Deps / Зависимости**
+
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+5. **Env / Токен**
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`.
+
+   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`.
+
+   **Do not commit `.env` / secrets. / Не коммитьте `.env` и секреты.**
+
+6. **FFmpeg install / PATH**
+
+   Install FFmpeg via your distro package manager so `ffmpeg` is on PATH.
+
+   Установите FFmpeg через пакетный менеджер дистрибутива, чтобы `ffmpeg` был в PATH.
+
+   Debian / Ubuntu:
+
+   ```bash
+   sudo apt update
+   sudo apt install -y ffmpeg
+   ```
+
+   Fedora:
+
+   ```bash
+   sudo dnf install -y ffmpeg
+   ```
+
+   Arch:
+
+   ```bash
+   sudo pacman -S ffmpeg
+   ```
+
+   Confirm / Проверка:
+
+   ```bash
+   ffmpeg -version
+   ```
+
+7. **Run / Запуск**
+
+   ```bash
+   python app.py
+   ```
+
+   Open `http://127.0.0.1:5000`. Without `DISCORD_TOKEN`, library + queue UI still work; Discord controls stay disabled.
+
+   Откройте `http://127.0.0.1:5000`. Без `DISCORD_TOKEN` библиотека и очередь в UI работают; Discord-контролы отключены.
+
+8. **Tests / Тесты**
+
+   ```bash
+   python -m pytest -q --timeout=10
+   ```
+
+   Hermetic / офлайн: temp upload dir + SQLite; Discord client mocked; no token required.
 
 ## Requirements
 
