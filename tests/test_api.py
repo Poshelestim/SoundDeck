@@ -231,13 +231,18 @@ def test_queue_endpoints(flask_client):
 
     enq = flask_client.post("/api/queue", json={"trackId": track["id"]})
     assert enq.status_code == 201
-    item_id = enq.get_json()["item"]["itemId"]
-    assert len(enq.get_json()["queue"]) == 1
-    assert enq.get_json()["item"]["volume"] == 1.0
+    body = enq.get_json()
+    item_id = body["item"]["itemId"]
+    assert len(body["queue"]) == 1
+    assert body["item"]["volume"] == 1.0
+    # Snapshot exposes pending-only maxSize (default 15; NP excluded).
+    # RU: Snapshot отдаёт maxSize только для pending (дефолт 15; NP вне лимита).
+    assert body["maxSize"] == 15
 
     q = flask_client.get("/api/queue").get_json()
     assert q["nowPlaying"] is None
     assert q["progress"] is None
+    assert q["maxSize"] == 15
     assert q["queue"][0]["itemId"] == item_id
     assert q["queue"][0]["volume"] == 1.0
 
@@ -249,6 +254,46 @@ def test_queue_endpoints(flask_client):
     cleared = flask_client.post("/api/queue/clear")
     assert cleared.status_code == 200
     assert cleared.get_json()["queue"] == []
+
+
+def test_queue_enqueue_rejects_when_full(flask_client):
+    """POST /api/queue and /api/queue/random return 409 when pending queue is full.
+    RU: POST /api/queue и /api/queue/random возвращают 409 при полной pending-очереди.
+
+    Fills the default 15 pending slots, then asserts RU error toast text, code,
+    maxSize, and that length stays 15 (now-playing is not required for the cap).
+    RU: Заполняет 15 pending-слотов по умолчанию, затем проверяет RU-текст тоста,
+    code, maxSize и что длина остаётся 15 (now-playing для лимита не нужен).
+    """
+    from queue_service import DEFAULT_MAX_QUEUE_SIZE, QUEUE_FULL_ERROR_RU
+
+    track = _upload(flask_client).get_json()["track"]
+    for _ in range(DEFAULT_MAX_QUEUE_SIZE):
+        res = flask_client.post("/api/queue", json={"trackId": track["id"]})
+        assert res.status_code == 201
+
+    snap = flask_client.get("/api/queue").get_json()
+    assert len(snap["queue"]) == DEFAULT_MAX_QUEUE_SIZE
+    assert snap["maxSize"] == DEFAULT_MAX_QUEUE_SIZE
+
+    full = flask_client.post("/api/queue", json={"trackId": track["id"]})
+    assert full.status_code == 409
+    body = full.get_json()
+    assert body["ok"] is False
+    assert body["error"] == QUEUE_FULL_ERROR_RU
+    assert body["code"] == "queue_full"
+    assert body["maxSize"] == 15
+    assert len(flask_client.get("/api/queue").get_json()["queue"]) == 15
+
+    # Random enqueue shares the same pending cap / reject payload.
+    # RU: Случайный enqueue использует тот же лимит pending / тот же отказ.
+    random_full = flask_client.post("/api/queue/random", json={})
+    assert random_full.status_code == 409
+    rbody = random_full.get_json()
+    assert rbody["error"] == QUEUE_FULL_ERROR_RU
+    assert rbody["code"] == "queue_full"
+    assert rbody["maxSize"] == 15
+    assert len(flask_client.get("/api/queue").get_json()["queue"]) == 15
 
 
 def test_queue_random_empty_library(flask_client):

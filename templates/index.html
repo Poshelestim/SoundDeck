@@ -739,6 +739,8 @@
           preview.play().catch(() => {});
         };
         li.querySelector('[data-act="queue"]').onclick = async () => {
+          // Pending queue capped (default 15); full → API 409 «Очередь заполнена…» toast.
+          // RU: Лимит pending (по умолчанию 15); полная → тост API 409 «Очередь заполнена…».
           try {
             await api("/api/queue", { method: "POST", body: JSON.stringify({ trackId: t.id }) });
             await refreshQueue();
@@ -1173,6 +1175,8 @@
      * Передаёт selectedFilterTags, чтобы выбор учитывал чипы тегов библиотеки (ИЛИ).
      */
     document.getElementById("btn-random").onclick = async () => {
+      // Same pending-size cap as POST /api/queue; full → RU 409 toast via api().
+      // RU: Тот же лимит pending, что POST /api/queue; полная → RU-тост 409 через api().
       try {
         const body = selectedFilterTags.length
           ? JSON.stringify({ tags: selectedFilterTags.slice() })

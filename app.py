@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, request, send_from_directory
 
 from bot import DiscordBotService
-from queue_service import QueueService
+from queue_service import QueueFullError, QueueService
 from sound_manager import SoundManager, SoundManagerError
 
 load_dotenv()
@@ -103,11 +103,30 @@ def create_app(
     return flask_app
 
 
-def _error(message: str, status: int = 400):
+def _error(message: str, status: int = 400, **extra):
     """Return a JSON error payload with the given HTTP status.
     RU: Возвращает JSON с ошибкой и указанным HTTP-статусом.
+
+    Optional ``extra`` keys (e.g. code/maxSize) are merged into the body.
+    RU: Опциональные ключи ``extra`` (например code/maxSize) попадают в тело.
     """
-    return jsonify({"ok": False, "error": message}), status
+    payload = {"ok": False, "error": message, **extra}
+    return jsonify(payload), status
+
+
+def _queue_full_response(exc: QueueFullError):
+    """JSON 409 when pending queue is at the size cap (enqueue rejected).
+    RU: JSON 409, когда ожидающая очередь на лимите (enqueue отклонён).
+
+    ``error`` is the RU toast string; EN equivalent: "Queue is full (max N)".
+    RU: ``error`` — RU-строка для тоста; EN: "Queue is full (max N)".
+    """
+    return _error(
+        exc.message,
+        409,
+        code="queue_full",
+        maxSize=exc.max_size,
+    )
 
 
 def _parse_tags(raw) -> list[str]:
@@ -148,6 +167,13 @@ def _register_routes(flask_app: Flask) -> None:
         RU: Преобразует SoundManagerError в JSON HTTP-ответ с ошибкой.
         """
         return _error(exc.message, exc.status_code)
+
+    @flask_app.errorhandler(QueueFullError)
+    def handle_queue_full(exc: QueueFullError):
+        """Map QueueFullError to HTTP 409 with RU error + maxSize.
+        RU: Преобразует QueueFullError в HTTP 409 с RU-ошибкой и maxSize.
+        """
+        return _queue_full_response(exc)
 
     @flask_app.get("/")
     def index():
@@ -436,6 +462,11 @@ def _register_routes(flask_app: Flask) -> None:
     def api_enqueue():
         """Enqueue a library track for Discord playback.
         RU: Ставит трек из библиотеки в очередь Discord.
+
+        Pending queue is capped (default 15; now-playing excluded). Full → 409
+        with RU ``error`` «Очередь заполнена (макс. N)» (toast via UI ``api()``).
+        RU: Ожидающая очередь ограничена (по умолчанию 15; now-playing не в лимите).
+        Полная → 409 с RU ``error`` «Очередь заполнена (макс. N)» (тост через UI ``api()``).
         """
         data = request.get_json(silent=True) or {}
         track_id = data.get("trackId") or data.get("track_id")
@@ -444,7 +475,10 @@ def _register_routes(flask_app: Flask) -> None:
         track = sounds.get_track(track_id)
         if track is None:
             return _error("Track not found", 404)
-        item = queue.enqueue(track)
+        try:
+            item = queue.enqueue(track)
+        except QueueFullError as exc:
+            return _queue_full_response(exc)
         # Queue listener kicks Discord playback when the bot is already in a VC.
         # RU: Слушатель очереди запускает воспроизведение, если бот уже в голосовом канале.
         return jsonify({"ok": True, "item": item, **queue.snapshot()}), 201
@@ -459,15 +493,15 @@ def _register_routes(flask_app: Flask) -> None:
         respect the library tag chips. Empty tags / omitted → full library.
 
         Picks with random.choice over the filtered list; same enqueue path as
-        POST /api/queue. Empty pool → 404: "Library is empty" (no filter) or
-        "No tracks match the selected tags" (filter active).
+        POST /api/queue (same pending-size cap / 409 when full). Empty pool → 404:
+        "Library is empty" (no filter) or "No tracks match the selected tags".
 
         RU: Опциональное JSON-тело `{ "tags": ["sfx", ...] }` (или строка через
         запятую) OR-фильтрует пул как GET /api/tracks — кнопка «Случайный» учитывает
         чипы тегов библиотеки. Пустые/нет тегов → вся библиотека.
-        Выбор через random.choice по отфильтрованному списку; тот же enqueue, что
-        POST /api/queue. Пустой пул → 404: "Library is empty" (без фильтра) или
-        "No tracks match the selected tags" (фильтр активен).
+        Выбор через random.choice по отфильтрованному списку; тот же enqueue и
+        лимит pending / 409 при переполнении. Пустой пул → 404:
+        "Library is empty" (без фильтра) или "No tracks match the selected tags".
         """
         data = request.get_json(silent=True) or {}
         filter_tags = _parse_tags(data.get("tags")) if "tags" in data else []
@@ -494,7 +528,10 @@ def _register_routes(flask_app: Flask) -> None:
         # Uniform among the (possibly filtered) pool; repeats across calls are fine.
         # RU: Равномерно среди (возможно отфильтрованного) пула; повторы между вызовами ок.
         track = random.choice(tracks)
-        item = queue.enqueue(track)
+        try:
+            item = queue.enqueue(track)
+        except QueueFullError as exc:
+            return _queue_full_response(exc)
         # Queue listener kicks Discord playback when the bot is already in a VC.
         # RU: Слушатель очереди запускает воспроизведение, если бот уже в голосовом канале.
         return jsonify(

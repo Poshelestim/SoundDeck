@@ -6,7 +6,12 @@ from __future__ import annotations
 
 import pytest
 
-from queue_service import QueueService
+from queue_service import (
+    DEFAULT_MAX_QUEUE_SIZE,
+    QUEUE_FULL_ERROR_RU,
+    QueueFullError,
+    QueueService,
+)
 
 
 def _track(track_id: str = "t1", title: str = "One", volume: float = 1.0) -> dict:
@@ -251,3 +256,80 @@ def test_has_pending(queue_service: QueueService):
     assert queue_service.has_pending() is True
     queue_service.pop_next()
     assert queue_service.has_pending() is False
+
+
+def test_enqueue_rejects_when_pending_full():
+    """Pending-only cap: 15th enqueue ok, 16th raises QueueFullError; NP ignored.
+    RU: Лимит только pending: 15-й enqueue ок, 16-й — QueueFullError; NP не считается.
+
+    Uses a tiny max_size=2 for speed while asserting DEFAULT_MAX_QUEUE_SIZE == 15
+    and the RU reject copy used by the API/UI toast.
+    RU: Для скорости max_size=2, но проверяем DEFAULT_MAX_QUEUE_SIZE == 15
+    и RU-текст отказа для API/UI toast.
+    """
+    assert DEFAULT_MAX_QUEUE_SIZE == 15
+    assert "15" in QUEUE_FULL_ERROR_RU
+    assert "Очередь заполнена" in QUEUE_FULL_ERROR_RU
+
+    q = QueueService(max_size=2)
+    assert q.max_size == 2
+    assert q.snapshot()["maxSize"] == 2
+    assert q.is_full() is False
+
+    q.enqueue(_track("a", "A"))
+    q.enqueue(_track("b", "B"))
+    assert q.pending_count() == 2
+    assert q.is_full() is True
+
+    with pytest.raises(QueueFullError) as raised:
+        q.enqueue(_track("c", "C"))
+    assert raised.value.max_size == 2
+    assert raised.value.message == "Очередь заполнена (макс. 2)"
+    assert q.pending_count() == 2
+    assert [i["trackId"] for i in q.snapshot()["queue"]] == ["a", "b"]
+
+    # Now-playing does not free or consume a pending slot for the cap.
+    # RU: Now-playing не освобождает и не занимает слот pending для лимита.
+    q.set_now_playing(
+        {
+            "itemId": "np1",
+            "trackId": "np",
+            "title": "Playing",
+            "filename": "np.wav",
+            "path": "/tmp/np.wav",
+            "volume": 1.0,
+        }
+    )
+    with pytest.raises(QueueFullError):
+        q.enqueue(_track("d", "D"))
+
+    # Removing one pending item frees a slot even while NP is set.
+    # RU: Удаление одного pending освобождает слот даже при установленном NP.
+    head_id = q.snapshot()["queue"][0]["itemId"]
+    assert q.remove(head_id) is True
+    assert q.is_full() is False
+    q.enqueue(_track("e", "E"))
+    assert q.pending_count() == 2
+    assert q.snapshot()["nowPlaying"]["trackId"] == "np"
+
+
+def test_enqueue_default_cap_fifteen(queue_service: QueueService):
+    """Production default allows exactly 15 pending items then rejects.
+    RU: Прод-дефолт допускает ровно 15 pending, затем отклоняет.
+    """
+    assert queue_service.max_size == DEFAULT_MAX_QUEUE_SIZE
+    for i in range(DEFAULT_MAX_QUEUE_SIZE):
+        queue_service.enqueue(_track(f"t{i}", f"T{i}"))
+    assert queue_service.pending_count() == DEFAULT_MAX_QUEUE_SIZE
+    with pytest.raises(QueueFullError) as raised:
+        queue_service.enqueue(_track("overflow", "Overflow"))
+    assert raised.value.message == QUEUE_FULL_ERROR_RU
+    assert raised.value.max_size == 15
+
+
+def test_max_size_must_be_positive():
+    """Constructor rejects max_size < 1.
+    RU: Конструктор отклоняет max_size < 1.
+    """
+    with pytest.raises(ValueError):
+        QueueService(max_size=0)
