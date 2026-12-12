@@ -31,10 +31,22 @@ def _clear_discord_env(monkeypatch):
 def _mock_discord_client(monkeypatch):
     """Never construct a real discord.Client during tests.
     RU: Не создавать реальный discord.Client в тестах.
+
+    Supports @client.event so bot handlers bind like discord.py.
+    RU: Поддерживает @client.event, чтобы хендлеры бота вешались как в discord.py.
     """
     fake = MagicMock(name="DiscordClient")
     fake.user = None
     fake.guilds = []
+
+    def event(coro):
+        """Bind an event coroutine onto the fake client (discord.py Client.event).
+        RU: Вешает event-корутину на фейковый клиент (как Client.event в discord.py).
+        """
+        setattr(fake, coro.__name__, coro)
+        return coro
+
+    fake.event = event
 
     def _factory(*_args, **_kwargs):
         """Return the shared fake Discord client instance.

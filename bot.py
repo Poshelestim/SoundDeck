@@ -18,6 +18,10 @@ from sound_manager import SoundManager
 
 logger = logging.getLogger("sounddeck.bot")
 
+# Brief grace so move_to / join settle before empty-channel Leave.
+# RU: Короткая пауза, чтобы move_to/join успели завершиться до Leave из пустого канала.
+EMPTY_CHANNEL_LEAVE_GRACE_SEC = 1.5
+
 
 class DiscordBotService:
     """Runs discord.py on a dedicated asyncio loop (thread) and exposes sync helpers for Flask.
@@ -65,6 +69,9 @@ class DiscordBotService:
         # Coalesce scheduled pumps so empty-queue notify cannot spawn a Task storm.
         # RU: Схлопывает запланированные pump, чтобы notify пустой очереди не плодил Task-шторм.
         self._pump_scheduled = False
+        # Debounced empty-channel Leave (cancel/replace on each voice update).
+        # RU: Отложенный Leave из пустого канала (отмена/замена на каждом voice update).
+        self._empty_leave_task: asyncio.Task | None = None
         self._playback_done: asyncio.Event | None = None
         self._error: str | None = None
 
@@ -87,8 +94,8 @@ class DiscordBotService:
         return self.client
 
     def _register_events(self, client: discord.Client) -> None:
-        """Attach on_ready / on_disconnect handlers to the client.
-        RU: Вешает обработчики on_ready / on_disconnect на клиент.
+        """Attach on_ready / on_disconnect / voice_state handlers to the client.
+        RU: Вешает обработчики on_ready / on_disconnect / voice_state на клиент.
         """
 
         @client.event
@@ -105,6 +112,36 @@ class DiscordBotService:
             RU: Логирует отключения Discord gateway.
             """
             logger.warning("Discord gateway disconnected")
+
+        @client.event
+        async def on_voice_state_update(
+            member: discord.Member,
+            before: discord.VoiceState,
+            after: discord.VoiceState,
+        ) -> None:
+            """Leave our VC when the last human leaves (bots do not count).
+            RU: Leave из нашего VC, когда уходит последний человек (боты не считаются).
+            """
+            if not self._voice or not self._voice.is_connected():
+                return
+            our = self._voice.channel
+            if our is None:
+                return
+            before_id = before.channel.id if before.channel else None
+            after_id = after.channel.id if after.channel else None
+            # Only react to joins/leaves that touch our current channel.
+            # RU: Реагируем только на join/leave, затрагивающие наш текущий канал.
+            if before_id != our.id and after_id != our.id:
+                return
+            # Ignore mute/deaf-only updates in the same channel.
+            # RU: Игнорируем апдейты только mute/deaf в том же канале.
+            if before_id == after_id == our.id:
+                return
+            logger.debug(
+                "Voice state touch on our channel from %s — schedule empty check",
+                member,
+            )
+            self._schedule_empty_leave_check()
 
     def _ensure_play_lock(self) -> asyncio.Lock:
         """Create the play lock on the currently running loop (never at __init__).
@@ -387,6 +424,75 @@ class DiscordBotService:
         self._wake_after_stop = False
         self._schedule_pump()
 
+    @staticmethod
+    def _count_humans_in_channel(channel: Any) -> int:
+        """Count non-bot members currently in a voice channel.
+        RU: Считает участников канала без ботов.
+        """
+        if channel is None or not hasattr(channel, "members"):
+            return 0
+        return sum(1 for m in channel.members if not getattr(m, "bot", False))
+
+    def _cancel_empty_leave_check(self) -> None:
+        """Cancel a pending empty-channel Leave task if one is scheduled.
+        RU: Отменяет отложенный Leave из пустого канала, если он запланирован.
+
+        Skips cancel when called from inside that same task (auto-Leave path).
+        RU: Не отменяет, если вызвано изнутри той же задачи (путь auto-Leave).
+        """
+        task = self._empty_leave_task
+        self._empty_leave_task = None
+        if task is None or task.done():
+            return
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        if task is current:
+            return
+        task.cancel()
+
+    def _schedule_empty_leave_check(self) -> None:
+        """Debounce Leave: wait grace, then leave if no humans remain.
+        RU: Debounce Leave: ждёт grace, затем выходит если людей не осталось.
+
+        Called from on_voice_state_update / _join on the bot loop.
+        RU: Вызывается из on_voice_state_update / _join на bot loop.
+        """
+        self._cancel_empty_leave_check()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._empty_leave_task = loop.create_task(self._leave_if_channel_empty())
+
+    async def _leave_if_channel_empty(self) -> None:
+        """After grace, Leave if our VC has zero non-bot humans.
+        RU: После grace делает Leave, если в нашем VC нет людей (не ботов).
+        """
+        try:
+            await asyncio.sleep(EMPTY_CHANNEL_LEAVE_GRACE_SEC)
+            if not self._voice or not self._voice.is_connected():
+                return
+            channel = self._voice.channel
+            humans = self._count_humans_in_channel(channel)
+            if humans > 0:
+                logger.debug("Empty-channel check: %s human(s) still present — stay", humans)
+                return
+            logger.info(
+                "Leaving voice channel %s — no non-bot humans remain",
+                getattr(channel, "id", None),
+            )
+            await self._leave()
+        except asyncio.CancelledError:
+            return
+        finally:
+            # Drop handle if this is still the active scheduled task.
+            # RU: Сбрасываем handle, если это всё ещё активная запланированная задача.
+            current = asyncio.current_task()
+            if self._empty_leave_task is current:
+                self._empty_leave_task = None
+
     async def _join(self, guild_id: int, channel_id: int) -> dict[str, Any]:
         """Connect or move to the target voice channel, then pump the queue.
         RU: Подключается или переходит в целевой voice-канал, затем качает очередь.
@@ -409,6 +515,9 @@ class DiscordBotService:
                 self._guild_id = guild_id
                 self._channel_id = channel_id
                 await self._pump_queue()
+                # Re-check emptiness after re-join / already-there path.
+                # RU: Повторная проверка пустоты после re-join / уже-там пути.
+                self._schedule_empty_leave_check()
                 return self.status()
             await self._voice.move_to(channel)
         else:
@@ -417,12 +526,16 @@ class DiscordBotService:
         self._guild_id = guild_id
         self._channel_id = channel_id
         await self._pump_queue()
+        # Join into an already-empty (humans=0) channel should Leave after grace.
+        # RU: Join в уже пустой (humans=0) канал должен Leave после grace.
+        self._schedule_empty_leave_check()
         return self.status()
 
     async def _leave(self) -> dict[str, Any]:
         """Disconnect from voice and wipe queue + now-playing.
         RU: Отключается от voice и очищает очередь + now-playing.
         """
+        self._cancel_empty_leave_check()
         self._stop_requested = True
         self.queue.clear(clear_now_playing=True)
         if self._voice and self._voice.is_connected():

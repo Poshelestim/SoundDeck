@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from bot import DiscordBotService, _optional_int
+from bot import EMPTY_CHANNEL_LEAVE_GRACE_SEC, DiscordBotService, _optional_int
 from queue_service import QueueService
 from sound_manager import SoundManager
 
@@ -1071,3 +1071,230 @@ def test_stop_under_hold_then_nudge_pumps_pending(bot_pair, tmp_path):
     voice.play.assert_called_once()
     assert voice.play.call_args.args[0] is fake_source
     assert queue.snapshot()["nowPlaying"]["trackId"] == "after-stop"
+
+
+def test_count_humans_ignores_bots(bot_pair):
+    """Human counter skips bot members (including our own bot).
+    RU: Счётчик людей пропускает ботов (включая нашего бота).
+    """
+    bot, _, _ = bot_pair
+    human = MagicMock(bot=False)
+    other_bot = MagicMock(bot=True)
+    channel = MagicMock()
+    channel.members = [human, other_bot, MagicMock(bot=True)]
+    assert bot._count_humans_in_channel(channel) == 1
+    assert bot._count_humans_in_channel(None) == 0
+    empty = MagicMock()
+    empty.members = [other_bot]
+    assert bot._count_humans_in_channel(empty) == 0
+
+
+def test_leave_if_channel_empty_disconnects_when_no_humans(bot_pair, monkeypatch):
+    """Auto-Leave runs after grace when the VC has zero non-bot humans.
+    RU: Auto-Leave срабатывает после grace, когда в VC нет людей (не ботов).
+    """
+    monkeypatch.setattr("bot.EMPTY_CHANNEL_LEAVE_GRACE_SEC", 0.01)
+    bot, queue, _ = bot_pair
+    queue.enqueue(
+        {
+            "id": "t-empty",
+            "nickname": "X",
+            "filename": "x.wav",
+            "path": "/tmp/x.wav",
+            "url": "/media/x.wav",
+        }
+    )
+    channel = MagicMock()
+    channel.id = 42
+    channel.members = [MagicMock(bot=True)]  # only bots
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = False
+    voice.is_paused.return_value = False
+    voice.channel = channel
+    voice.disconnect = AsyncMock()
+    bot._voice = voice
+    bot._guild_id = 1
+    bot._channel_id = 42
+
+    async def _run() -> None:
+        """Schedule empty check and wait for Leave.
+        RU: Планирует empty check и ждёт Leave.
+        """
+        bot._schedule_empty_leave_check()
+        assert bot._empty_leave_task is not None
+        await bot._empty_leave_task
+
+    asyncio.run(_run())
+    voice.disconnect.assert_awaited_once()
+    assert bot._voice is None
+    assert bot._guild_id is None
+    assert queue.snapshot()["queue"] == []
+    assert bot._empty_leave_task is None
+
+
+def test_leave_if_channel_empty_stays_when_human_present(bot_pair, monkeypatch):
+    """Auto-Leave stays connected when at least one human remains.
+    RU: Auto-Leave остаётся в канале, если есть хотя бы один человек.
+    """
+    monkeypatch.setattr("bot.EMPTY_CHANNEL_LEAVE_GRACE_SEC", 0.01)
+    bot, _, _ = bot_pair
+    channel = MagicMock()
+    channel.id = 42
+    channel.members = [MagicMock(bot=False), MagicMock(bot=True)]
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = False
+    voice.is_paused.return_value = False
+    voice.channel = channel
+    voice.disconnect = AsyncMock()
+    bot._voice = voice
+    bot._guild_id = 1
+    bot._channel_id = 42
+
+    async def _run() -> None:
+        """Run empty check; voice must stay connected.
+        RU: Запускает empty check; voice должен остаться подключённым.
+        """
+        bot._schedule_empty_leave_check()
+        await bot._empty_leave_task
+
+    asyncio.run(_run())
+    voice.disconnect.assert_not_awaited()
+    assert bot._voice is voice
+    assert bot._guild_id == 1
+
+
+def test_empty_leave_check_is_debounced(bot_pair, monkeypatch):
+    """A newer schedule cancels the previous pending empty-Leave task.
+    RU: Новый schedule отменяет предыдущую pending empty-Leave задачу.
+    """
+    monkeypatch.setattr("bot.EMPTY_CHANNEL_LEAVE_GRACE_SEC", 0.05)
+    bot, _, _ = bot_pair
+    channel = MagicMock()
+    channel.id = 7
+    channel.members = [MagicMock(bot=True)]
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = False
+    voice.is_paused.return_value = False
+    voice.channel = channel
+    voice.disconnect = AsyncMock()
+    bot._voice = voice
+
+    async def _run() -> None:
+        """Schedule twice; only the second task should complete Leave.
+        RU: Планирует дважды; только вторая задача должна завершить Leave.
+        """
+        bot._schedule_empty_leave_check()
+        first = bot._empty_leave_task
+        bot._schedule_empty_leave_check()
+        second = bot._empty_leave_task
+        assert first is not second
+        # Cancellation becomes visible after the event loop ticks.
+        # RU: Отмена становится видимой после тика event loop.
+        await asyncio.sleep(0)
+        assert first.cancelled() or first.done()
+        await second
+
+    asyncio.run(_run())
+    voice.disconnect.assert_awaited_once()
+
+
+def test_manual_leave_cancels_pending_empty_check(bot_pair, monkeypatch):
+    """UI Leave cancels a pending empty-channel check.
+    RU: UI Leave отменяет pending проверку пустого канала.
+    """
+    monkeypatch.setattr("bot.EMPTY_CHANNEL_LEAVE_GRACE_SEC", 1.0)
+    bot, _, _ = bot_pair
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = False
+    voice.is_paused.return_value = False
+    voice.channel = MagicMock(id=1, members=[])
+    voice.disconnect = AsyncMock()
+    bot._voice = voice
+
+    async def _run() -> None:
+        """Schedule check then Leave immediately — task must cancel.
+        RU: Планирует check, затем сразу Leave — задача должна отмениться.
+        """
+        bot._schedule_empty_leave_check()
+        pending = bot._empty_leave_task
+        assert pending is not None
+        await bot._leave()
+        assert bot._empty_leave_task is None
+        # Allow cancellation to settle.
+        # RU: Даём отмене завершиться.
+        await asyncio.sleep(0)
+        assert pending.cancelled() or pending.done()
+
+    asyncio.run(_run())
+    voice.disconnect.assert_awaited_once()
+
+
+def test_voice_state_update_schedules_empty_check(bot_pair, monkeypatch):
+    """on_voice_state_update schedules a check when someone leaves our VC.
+    RU: on_voice_state_update планирует check, когда кто-то уходит из нашего VC.
+    """
+    monkeypatch.setattr("bot.EMPTY_CHANNEL_LEAVE_GRACE_SEC", 0.01)
+    bot, _, _ = bot_pair
+    channel = MagicMock()
+    channel.id = 99
+    channel.members = []
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = False
+    voice.is_paused.return_value = False
+    voice.channel = channel
+    voice.disconnect = AsyncMock()
+    bot._voice = voice
+    bot._guild_id = 1
+    bot._channel_id = 99
+
+    client = bot._ensure_client()
+    # discord.py stores the listener as client._listeners or via event dispatch;
+    # call the registered coroutine through the client event system.
+    # RU: discord.py хранит listener; вызываем зарегистрированную корутину.
+    before = MagicMock()
+    before.channel = channel
+    after = MagicMock()
+    after.channel = None
+    member = MagicMock()
+
+    async def _run() -> None:
+        """Dispatch voice_state_update and await the scheduled Leave.
+        RU: Диспатчит voice_state_update и ждёт запланированный Leave.
+        """
+        await client.on_voice_state_update(member, before, after)
+        assert bot._empty_leave_task is not None
+        await bot._empty_leave_task
+
+    asyncio.run(_run())
+    voice.disconnect.assert_awaited_once()
+    assert bot._voice is None
+    # Mute-only update in same channel must not schedule.
+    # RU: Апдейт только mute в том же канале не должен планировать.
+    bot._voice = voice
+    voice.is_connected.return_value = True
+    before2 = MagicMock()
+    before2.channel = channel
+    after2 = MagicMock()
+    after2.channel = channel
+
+    async def _mute_only() -> None:
+        """Same-channel mute/deaf update must be ignored.
+        RU: Mute/deaf апдейт в том же канале должен игнорироваться.
+        """
+        await client.on_voice_state_update(member, before2, after2)
+        assert bot._empty_leave_task is None
+
+    asyncio.run(_mute_only())
+
+
+def test_empty_channel_leave_grace_constant():
+    """Grace period is a short positive debounce, not zero.
+    RU: Grace — короткая положительная задержка, не ноль.
+    """
+    assert EMPTY_CHANNEL_LEAVE_GRACE_SEC > 0
+    assert EMPTY_CHANNEL_LEAVE_GRACE_SEC <= 5.0
