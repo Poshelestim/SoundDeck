@@ -33,6 +33,10 @@ List library tracks. Filter and sort always apply; pagination is optional (SOU-2
 
 **When paginating**, also: `page`, `limit`, `pages` (`0` if empty library).
 
+**UI (SOU-54):** library toolbar page size **Все / All** omits `page`/`limit`; **25 / 50 / 100** sends both (never above 100). Filter, sort, and page-size changes reset to page **1**. Multi-select / batch actions apply to the **loaded page** only.
+
+**UI (SOU-54):** в панели библиотеки размер **Все** не шлёт `page`/`limit`; **25 / 50 / 100** шлёт оба (не выше 100). Смена фильтра, сортировки и размера сбрасывает на страницу **1**. Multi-select / batch — только по **загруженной странице**.
+
 ```http
 GET /api/tracks?sort=name&page=1&limit=50
 ```
