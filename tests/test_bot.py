@@ -299,6 +299,56 @@ def test_pump_queue_applies_saved_track_volume(bot_pair, tmp_path, wav_file_stor
     assert volume_xform.call_args.kwargs["volume"] == pytest.approx(1.5)
 
 
+def test_pump_autofills_empty_queue_when_enabled(bot_pair, wav_file_storage):
+    """Idle pump with empty pending auto-fills then plays the first track (SOU-32).
+    RU: Idle pump при пустом pending автозаполняет и играет первый трек (SOU-32).
+
+    Disabled setting must leave the queue empty and not call voice.play.
+    RU: Выключенная настройка оставляет очередь пустой и не вызывает voice.play.
+    """
+    bot, queue, sounds = bot_pair
+    track = sounds.add_track(wav_file_storage("auto.wav"), nickname="Auto")
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = False
+    voice.is_paused.return_value = False
+    bot._voice = voice
+    bot._stop_requested = False
+
+    async def _run_disabled():
+        """Pump with auto-fill off — should idle with nothing to play.
+        RU: Pump при выкл. auto-fill — простой без воспроизведения.
+        """
+        bot._loop = asyncio.get_running_loop()
+        await bot._pump_queue()
+
+    asyncio.run(_run_disabled())
+    voice.play.assert_not_called()
+    assert queue.pending_count() == 0
+    assert queue.snapshot()["nowPlaying"] is None
+
+    sounds.set_auto_fill_queue(True)
+    queue_service_max = queue.max_size
+
+    async def _run_enabled():
+        """Pump with auto-fill on — fills then plays head.
+        RU: Pump при вкл. auto-fill — заполняет и играет голову.
+        """
+        bot._loop = asyncio.get_running_loop()
+        with patch("bot.discord.FFmpegPCMAudio", return_value=object()):
+            with patch("bot.discord.PCMVolumeTransformer", return_value=object()):
+                await bot._pump_queue()
+
+    asyncio.run(_run_enabled())
+    voice.play.assert_called_once()
+    snap = queue.snapshot()
+    assert snap["nowPlaying"]["trackId"] == track["id"]
+    # Single-track library: fill then pop → pending empty, NP set.
+    # RU: Библиотека из одного трека: fill + pop → pending пуст, NP установлен.
+    assert snap["queue"] == []
+    assert queue_service_max == 15
+
+
 def test_pump_skips_missing_file(bot_pair):
     """Missing audio files are skipped without calling voice.play.
     RU: Отсутствующие аудиофайлы пропускаются без вызова voice.play.

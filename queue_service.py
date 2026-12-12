@@ -242,6 +242,41 @@ class QueueService:
         self._notify()
         return payload
 
+    def enqueue_many(self, tracks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Append many library tracks under one lock; notify once if anything added.
+        RU: Добавляет много треков под одним lock; один notify, если что-то добавилось.
+
+        Stops when the pending cap is reached (does not raise QueueFullError).
+        Used by empty-queue auto-fill so one batch does not spawn N pump wakes.
+        RU: Останавливается на лимите pending (без QueueFullError).
+        Для автозаполнения пустой очереди — один batch без N пробуждений pump.
+        """
+        if not tracks:
+            return []
+        added: list[dict[str, Any]] = []
+        with self._lock:
+            for track in tracks:
+                if len(self._items) >= self._max_size:
+                    break
+                try:
+                    volume = float(track.get("volume", 1.0))
+                except (TypeError, ValueError):
+                    volume = 1.0
+                item = {
+                    "itemId": uuid.uuid4().hex,
+                    "trackId": track["id"],
+                    "title": track.get("nickname") or track.get("title") or track["id"],
+                    "filename": track["filename"],
+                    "path": track["path"],
+                    "url": track.get("url"),
+                    "volume": volume,
+                }
+                self._items.append(item)
+                added.append(dict(item))
+        if added:
+            self._notify()
+        return added
+
     def remove(self, item_id: str) -> bool:
         """Remove one queued item by itemId; return whether anything changed.
         RU: Удаляет один элемент по itemId; возвращает, было ли изменение.
