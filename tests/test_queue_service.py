@@ -89,7 +89,7 @@ def test_move_reorders_pending_queue(queue_service: QueueService):
     RU: Now-playing не трогается; нет itemId → False; same/clamp no-op без notify.
     """
     a = queue_service.enqueue(_track("a", "A"))
-    b = queue_service.enqueue(_track("b", "B"))
+    queue_service.enqueue(_track("b", "B"))
     c = queue_service.enqueue(_track("c", "C"))
     calls: list[int] = []
     queue_service.add_listener(lambda: calls.append(1))
