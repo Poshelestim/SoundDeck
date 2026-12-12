@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import sqlite3
 import uuid
 from pathlib import Path
@@ -15,7 +16,13 @@ from typing import Any
 logger = logging.getLogger("sounddeck.sounds")
 
 ALLOWED_EXTENSIONS = {".mp3", ".wav", ".flac", ".m4a"}
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+# Default max multipart upload size (50 MiB). Override via SOUNDDECK_MAX_UPLOAD_BYTES.
+# RU: Макс. размер multipart-загрузки по умолчанию (50 МиБ). Override — SOUNDDECK_MAX_UPLOAD_BYTES.
+DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+ENV_MAX_UPLOAD_BYTES = "SOUNDDECK_MAX_UPLOAD_BYTES"
+# Backward-compatible alias: documented default (not the live env-resolved value).
+# RU: Совместимый алиас: задокументированный default (не live значение из env).
+MAX_UPLOAD_BYTES = DEFAULT_MAX_UPLOAD_BYTES
 # Uniqueness: SHA-256 of file bytes (stored filename is UUID — original name alone is weak).
 # RU: Уникальность: SHA-256 байтов файла (filename в БД — UUID; одно original_name слабо).
 HASH_CHUNK_BYTES = 1024 * 1024
@@ -46,6 +53,56 @@ MAX_BACKGROUND_ROTATE_SECONDS = 600
 # Auto-fill defaults: disabled; empty tags = full library (same as random enqueue).
 # RU: Дефолты автозаполнения: выкл; пустые теги = вся библиотека (как random enqueue).
 DEFAULT_AUTO_FILL_QUEUE = False
+
+
+def resolve_max_upload_bytes(raw: str | None = None) -> int:
+    """Parse ``SOUNDDECK_MAX_UPLOAD_BYTES`` (bytes); default ``DEFAULT_MAX_UPLOAD_BYTES``.
+    RU: Парсит ``SOUNDDECK_MAX_UPLOAD_BYTES`` (байты); default — ``DEFAULT_MAX_UPLOAD_BYTES``.
+
+    Used by Flask ``MAX_CONTENT_LENGTH`` and ``SoundManager`` size checks so both
+    share one knob. Empty / missing / non-integer / ≤0 → default (and a warning
+    when a bad value was explicitly set).
+    RU: Flask ``MAX_CONTENT_LENGTH`` и проверка размера в ``SoundManager`` делят
+    один рычаг. Пусто / нет / не int / ≤0 → default (и warning при явном мусоре).
+    """
+    if raw is None:
+        raw = os.getenv(ENV_MAX_UPLOAD_BYTES)
+    if raw is None:
+        return DEFAULT_MAX_UPLOAD_BYTES
+    text = str(raw).strip()
+    if not text:
+        return DEFAULT_MAX_UPLOAD_BYTES
+    try:
+        value = int(text, 10)
+    except ValueError:
+        logger.warning(
+            "Invalid %s=%r; using default %s bytes",
+            ENV_MAX_UPLOAD_BYTES,
+            raw,
+            DEFAULT_MAX_UPLOAD_BYTES,
+        )
+        return DEFAULT_MAX_UPLOAD_BYTES
+    if value <= 0:
+        logger.warning(
+            "Non-positive %s=%r; using default %s bytes",
+            ENV_MAX_UPLOAD_BYTES,
+            raw,
+            DEFAULT_MAX_UPLOAD_BYTES,
+        )
+        return DEFAULT_MAX_UPLOAD_BYTES
+    return value
+
+
+def format_max_upload_error(max_bytes: int) -> str:
+    """English API error for oversize uploads (UI toasts may show this as-is).
+    RU: EN-ошибка API для слишком большого файла (тост UI может показать как есть).
+    """
+    # Prefer a clean MiB label when the limit is an exact multiple of 1 MiB.
+    # RU: Чистая подпись в МиБ, если лимит кратен 1 МиБ.
+    mib = 1024 * 1024
+    if max_bytes % mib == 0:
+        return f"File too large (max {max_bytes // mib} MB)"
+    return f"File too large (max {max_bytes} bytes)"
 
 
 class SoundManagerError(Exception):
@@ -80,6 +137,7 @@ class SoundManager:
         self,
         upload_dir: str | Path = "data/uploads",
         db_path: str | Path = "data/sounddeck.db",
+        max_upload_bytes: int | None = None,
     ) -> None:
         """Open (or create) the upload dir and SQLite schema.
         RU: Открывает (или создаёт) каталог загрузок и схему SQLite.
@@ -88,13 +146,22 @@ class SoundManager:
         volume mounts like ``/data/sounddeck.db`` work when ``/data`` is empty.
         On open, removes orphan audio files in ``upload_dir`` with no DB row
         (e.g. left by a hard kill mid-upload during restart — SOU-24).
+        ``max_upload_bytes`` defaults to ``resolve_max_upload_bytes()`` (env
+        ``SOUNDDECK_MAX_UPLOAD_BYTES``, else 50 MiB).
         RU: Создаёт ``upload_dir`` и родительский каталог ``db_path``, чтобы
         Docker volume вроде ``/data/sounddeck.db`` работал при пустом ``/data``.
         При открытии удаляет сиротские аудиофайлы в ``upload_dir`` без строки БД
         (напр. после hard kill mid-upload при restart — SOU-24).
+        ``max_upload_bytes`` по умолчанию — ``resolve_max_upload_bytes()`` (env
+        ``SOUNDDECK_MAX_UPLOAD_BYTES``, иначе 50 МиБ).
         """
         self.upload_dir = Path(upload_dir)
         self.db_path = Path(db_path)
+        self.max_upload_bytes = (
+            int(max_upload_bytes)
+            if max_upload_bytes is not None
+            else resolve_max_upload_bytes()
+        )
         self.upload_dir.mkdir(parents=True, exist_ok=True)
         self._ensure_db_parent()
         self._init_db()
@@ -871,14 +938,17 @@ class SoundManager:
                 400,
             )
 
-        # Bound size when stream supports seeking.
-        # RU: Ограничиваем размер, если поток поддерживает seek.
+        # Bound size when stream supports seeking (limit from env / ctor).
+        # RU: Ограничиваем размер, если поток поддерживает seek (лимит из env / ctor).
         try:
             file_storage.stream.seek(0, 2)
             size = file_storage.stream.tell()
             file_storage.stream.seek(0)
-            if size > MAX_UPLOAD_BYTES:
-                raise SoundManagerError("File too large (max 50 MB)", 400)
+            if size > self.max_upload_bytes:
+                raise SoundManagerError(
+                    format_max_upload_error(self.max_upload_bytes),
+                    400,
+                )
         except (OSError, AttributeError):
             pass
 

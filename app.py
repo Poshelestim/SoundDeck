@@ -22,7 +22,7 @@ from restart_control import (
     restart_armed,
     schedule_process_exit,
 )
-from sound_manager import SoundManager, SoundManagerError
+from sound_manager import SoundManager, SoundManagerError, resolve_max_upload_bytes
 
 load_dotenv()
 
@@ -125,12 +125,21 @@ def create_app(
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
     flask_app = Flask(__name__)
-    flask_app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
+    # Multipart / request body cap — same knob as SoundManager (SOU-53).
+    # Default 50 MiB via SOUNDDECK_MAX_UPLOAD_BYTES / resolve_max_upload_bytes().
+    # RU: Лимит multipart / тела запроса — тот же рычаг, что у SoundManager (SOU-53).
+    # Default 50 МиБ через SOUNDDECK_MAX_UPLOAD_BYTES / resolve_max_upload_bytes().
+    max_upload_bytes = resolve_max_upload_bytes()
+    flask_app.config["MAX_CONTENT_LENGTH"] = max_upload_bytes
     # Bind host used by restart ACL (loopback-only vs Docker 0.0.0.0) — SOU-24.
     # RU: Host bind для ACL restart (только loopback vs Docker 0.0.0.0) — SOU-24.
     flask_app.config["SOUNDDECK_BIND_HOST"] = os.getenv("FLASK_HOST", "127.0.0.1")
 
-    sounds = SoundManager(upload_dir=UPLOAD_DIR, db_path=DB_PATH)
+    sounds = SoundManager(
+        upload_dir=UPLOAD_DIR,
+        db_path=DB_PATH,
+        max_upload_bytes=max_upload_bytes,
+    )
     queue = QueueService()
     bot = DiscordBotService(queue=queue, sounds=sounds)
 
