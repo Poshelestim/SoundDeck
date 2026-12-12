@@ -12,6 +12,7 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
 
 ### Requirements at a glance / Требования кратко
 
+- **uv** (project & dependency manager — Windows: `winget install --id=astral-sh.uv -e`, Linux: `curl -LsSf https://astral.sh/uv/install.sh | sh`)
 - **Python 3.10+**
 - **FFmpeg on PATH** (Discord voice via `discord.FFmpegPCMAudio`)
 - **Discord bot token** in local `.env` as `DISCORD_TOKEN`
@@ -27,25 +28,19 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
    cd SoundDeck
    ```
 
-2. **venv**
+2. **Install uv / Установка uv** (one-time / одноразово)
 
    ```powershell
-   python -m venv .venv
+   winget install --id=astral-sh.uv -e
    ```
 
-3. **Activate / Активировать**
+3. **Deps / Зависимости** (creates `.venv` from `uv.lock` / создаёт `.venv` из `uv.lock`)
 
    ```powershell
-   .\.venv\Scripts\activate
+   uv sync
    ```
 
-4. **Deps / Зависимости**
-
-   ```powershell
-   pip install -r requirements.txt
-   ```
-
-5. **Env / Токен**
+4. **Env / Токен**
 
    ```powershell
    copy .env.example .env
@@ -57,7 +52,7 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
 
    **Do not commit `.env` / secrets. / Не коммитьте `.env` и секреты.**
 
-6. **FFmpeg install / PATH**
+5. **FFmpeg install / PATH**
 
    Install FFmpeg so `ffmpeg` is on PATH (needed for Discord playback). Example with WinGet:
 
@@ -85,35 +80,35 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
    $env:Path = "C:\Users\nikit\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.1-full_build\bin;" + $env:Path
    ```
 
-7. **Run / Запуск**
+6. **Run / Запуск**
 
    Prefer the watchdog so UI **Перезапуск** can relaunch the process (SOU-24):
 
    Предпочтительнее watchdog, чтобы UI **Перезапуск** мог поднять процесс снова (SOU-24):
 
    ```powershell
-   python scripts/run_watchdog.py
+   uv run python scripts/run_watchdog.py
    ```
 
    Or bare (no auto-relaunch / без авто-relaunch):
 
    ```powershell
-   python app.py
+   uv run python app.py
    ```
 
    Open `http://127.0.0.1:5000`. Without `DISCORD_TOKEN`, library + queue UI still work; Discord controls stay disabled.
 
    Откройте `http://127.0.0.1:5000`. Без `DISCORD_TOKEN` библиотека и очередь в UI работают; Discord-контролы отключены.
 
-8. **Tests / Тесты**
+7. **Tests / Тесты**
 
    ```powershell
-   python -m pytest -q --timeout=10
+   uv run pytest -q
    ```
 
    Hermetic / офлайн: temp upload dir + SQLite; Discord client mocked; no token required.
 
-9. **Windows agent-shell FFmpeg PATH (handoff §5 item 7)**
+8. **Windows agent-shell FFmpeg PATH (handoff §5 item 7)**
 
    - **Symptom / Симптом:** Discord bot is **ready**, but play fails after a restart from an agent shell with `ClientException: ffmpeg was not found` (`ffmpeg was not found`).
    - **Cause / Причина:** WinGet FFmpeg is on the *user* PATH; agent shells often omit user PATH entries.
@@ -136,25 +131,19 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
    cd SoundDeck
    ```
 
-2. **venv**
+2. **Install uv / Установка uv** (one-time / одноразово)
 
    ```bash
-   python3 -m venv .venv
+   curl -LsSf https://astral.sh/uv/install.sh | sh
    ```
 
-3. **Activate / Активировать**
+3. **Deps / Зависимости** (creates `.venv` from `uv.lock` / создаёт `.venv` из `uv.lock`)
 
    ```bash
-   source .venv/bin/activate
+   uv sync
    ```
 
-4. **Deps / Зависимости**
-
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-5. **Env / Токен**
+4. **Env / Токен**
 
    ```bash
    cp .env.example .env
@@ -166,7 +155,7 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
 
    **Do not commit `.env` / secrets. / Не коммитьте `.env` и секреты.**
 
-6. **FFmpeg install / PATH**
+5. **FFmpeg install / PATH**
 
    Install FFmpeg via your distro package manager so `ffmpeg` is on PATH.
 
@@ -197,30 +186,30 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
    ffmpeg -version
    ```
 
-7. **Run / Запуск**
+6. **Run / Запуск**
 
    Prefer the watchdog so UI **Перезапуск** can relaunch the process (SOU-24):
 
    Предпочтительнее watchdog, чтобы UI **Перезапуск** мог поднять процесс снова (SOU-24):
 
    ```bash
-   python scripts/run_watchdog.py
+   uv run python scripts/run_watchdog.py
    ```
 
    Or bare (no auto-relaunch / без авто-relaunch):
 
    ```bash
-   python app.py
+   uv run python app.py
    ```
 
    Open `http://127.0.0.1:5000`. Without `DISCORD_TOKEN`, library + queue UI still work; Discord controls stay disabled.
 
    Откройте `http://127.0.0.1:5000`. Без `DISCORD_TOKEN` библиотека и очередь в UI работают; Discord-контролы отключены.
 
-8. **Tests / Тесты**
+7. **Tests / Тесты**
 
    ```bash
-   python -m pytest -q --timeout=10
+   uv run pytest -q
    ```
 
    Hermetic / офлайн: temp upload dir + SQLite; Discord client mocked; no token required.
@@ -250,9 +239,9 @@ Single process (Flask + Discord). Prefer watchdog relaunch over in-process resta
 
 ## Docker
 
-Multi-stage image: **Python 3.12** via [astral-sh/uv](https://github.com/astral-sh/uv), FFmpeg + libopus at runtime, deps installed with `uv pip` from `requirements.txt`. See `Dockerfile` and `.dockerignore`.
+Multi-stage image: builder **uv + Python 3.14 (alpine/musl)**; deps installed with `uv sync --frozen --no-dev` from `uv.lock`. Runtime `python:3.14-alpine` + `apk` FFmpeg/opus/libsodium/ca-certificates — ~200–260 MB vs ~880 MB for the old debian + apt-ffmpeg image. The image is uid-agnostic: run it with `user:` / `--user` matching your data-mount owner. See `Dockerfile` and `.dockerignore`.
 
-Образ: **Python 3.12** через [astral-sh/uv](https://github.com/astral-sh/uv), FFmpeg + libopus в runtime, зависимости через `uv pip` из `requirements.txt`. См. `Dockerfile` и `.dockerignore`.
+Образ: multi-stage — билдер **uv + Python 3.14 (alpine/musl)**, зависимости через `uv sync --frozen --no-dev` из `uv.lock`. Runtime `python:3.14-alpine` + `apk` FFmpeg/opus/libsodium/ca-certificates — ~200–260 МБ против ~880 МБ у старого debian + apt-ffmpeg. Образ uid-агностичен: запускайте с `user:` / `--user`, совпадающим с владельцем data-монтирования. См. `Dockerfile` и `.dockerignore`.
 
 ### Docker Compose (preferred) / Docker Compose (предпочтительно)
 
@@ -355,7 +344,7 @@ CI публикует образ при каждом push в `main` и на git-
 
 ## Requirements
 
-- **Python 3.10+** (Docker image uses **3.12**)
+- **Python 3.10+** (Docker image runs **3.14**)
 - **FFmpeg on PATH** (needed for Discord voice playback via `discord.FFmpegPCMAudio`; included in the Docker image)
 - **Discord bot token** in local `.env` as `DISCORD_TOKEN`
   - Bot needs **Connect** + **Speak** in the target voice channel
@@ -445,8 +434,8 @@ Image bytes are gitignored; see `data/backgrounds/README.md`. Reload the page af
 ## Tests
 
 ```bash
-pip install -r requirements.txt
-python3 -m pytest -q --timeout=10
+uv sync
+uv run pytest -q
 ```
 
 Suite is offline/hermetic (temp upload dir + SQLite; Discord client mocked; no token required).
