@@ -29,9 +29,15 @@ BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "uploads"
 BACKGROUNDS_DIR = BASE_DIR / "backgrounds"
 DB_PATH = BASE_DIR / "sounddeck.db"
-# Allowed background image extensions (case-insensitive).
-# RU: Разрешённые расширения фоновых изображений (без учёта регистра).
-BACKGROUND_EXTENSIONS = {".jpg", ".jpeg"}
+# Allowed background extensions → MIME (case-insensitive listing/serve).
+# RU: Разрешённые расширения фонов → MIME (список/отдача без учёта регистра).
+BACKGROUND_MIME_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+BACKGROUND_EXTENSIONS = frozenset(BACKGROUND_MIME_TYPES)
 sounds: SoundManager
 queue: QueueService
 bot: DiscordBotService
@@ -39,11 +45,11 @@ app: Flask
 
 
 def list_background_files(directory: Path | None = None) -> list[str]:
-    """Return sorted JPG/JPEG basenames from the backgrounds folder.
-    RU: Возвращает отсортированные имена JPG/JPEG из папки фонов.
+    """Return sorted allowed image basenames from the backgrounds folder.
+    RU: Возвращает отсортированные имена разрешённых картинок из папки фонов.
 
-    Missing or empty directory → []. Non-JPEG files are ignored.
-    RU: Нет папки или она пуста → []. Не-JPEG файлы игнорируются.
+    Missing or empty directory → []. Unsupported extensions are ignored.
+    RU: Нет папки или она пуста → []. Неподдерживаемые расширения игнорируются.
     """
     root = Path(directory) if directory is not None else BACKGROUNDS_DIR
     if not root.is_dir():
@@ -76,8 +82,8 @@ def create_app(
     )
     DB_PATH = Path(db_path) if db_path is not None else BASE_DIR / "sounddeck.db"
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    # Backgrounds dir is optional; create so users have a place to drop JPGs.
-    # RU: Папка фонов необязательна; создаём, чтобы было куда класть JPG.
+    # Backgrounds dir is optional; create so users have a place to drop images.
+    # RU: Папка фонов необязательна; создаём, чтобы было куда класть картинки.
     BACKGROUNDS_DIR.mkdir(parents=True, exist_ok=True)
 
     flask_app = Flask(__name__)
@@ -364,11 +370,13 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.get("/api/backgrounds")
     def api_list_backgrounds():
-        """List user-supplied JPG backgrounds for the rotating UI layer.
-        RU: Список пользовательских JPG-фонов для вращающегося слоя UI.
+        """List user-supplied backgrounds for the rotating UI layer.
+        RU: Список пользовательских фонов для вращающегося слоя UI.
 
-        Empty / missing folder → `{ok:true, backgrounds:[]}`. Only `.jpg`/`.jpeg`.
-        RU: Пустая/отсутствующая папка → `{ok:true, backgrounds:[]}`. Только `.jpg`/`.jpeg`.
+        Empty / missing folder → `{ok:true, backgrounds:[]}`.
+        Allowed: `.jpg`/`.jpeg`/`.png`/`.webp`.
+        RU: Пустая/отсутствующая папка → `{ok:true, backgrounds:[]}`.
+        Разрешено: `.jpg`/`.jpeg`/`.png`/`.webp`.
         """
         names = list_background_files(BACKGROUNDS_DIR)
         return jsonify(
@@ -382,18 +390,19 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.get("/backgrounds/<path:filename>")
     def serve_background(filename: str):
-        """Serve one JPG from the backgrounds folder (JPEG only).
-        RU: Отдаёт один JPG из папки фонов (только JPEG).
+        """Serve one allowed image from the backgrounds folder with correct MIME.
+        RU: Отдаёт одну разрешённую картинку из папки фонов с верным MIME.
 
-        Non-JPEG or missing → 404. Path is constrained to BACKGROUNDS_DIR.
-        RU: Не-JPEG или нет файла → 404. Путь ограничен BACKGROUNDS_DIR.
+        Unsupported extension or missing → 404. Path is constrained to BACKGROUNDS_DIR.
+        RU: Неподдерживаемое расширение или нет файла → 404. Путь ограничен BACKGROUNDS_DIR.
         """
-        # Reject non-JPEG by extension before send_from_directory.
-        # RU: Отклоняем не-JPEG по расширению до send_from_directory.
+        # Reject unsupported extensions before send_from_directory.
+        # RU: Отклоняем неподдерживаемые расширения до send_from_directory.
         suffix = Path(filename).suffix.lower()
-        if suffix not in BACKGROUND_EXTENSIONS:
-            return _error("Only .jpg / .jpeg backgrounds are served", 404)
-        return send_from_directory(BACKGROUNDS_DIR, filename)
+        mime = BACKGROUND_MIME_TYPES.get(suffix)
+        if mime is None:
+            return _error("Only .jpg / .jpeg / .png / .webp backgrounds are served", 404)
+        return send_from_directory(BACKGROUNDS_DIR, filename, mimetype=mime)
 
     @flask_app.get("/api/queue")
     def api_queue():

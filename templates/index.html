@@ -360,8 +360,8 @@
   </style>
 </head>
 <body>
-  <!-- Rotating JPG backgrounds (empty folder → hidden, keep CSS gradient).
-       RU: Вращающиеся JPG-фоны (пустая папка → скрыто, остаётся CSS-градиент). -->
+  <!-- Rotating backgrounds: jpg/jpeg/png/webp (empty folder → hidden, keep CSS gradient).
+       RU: Вращающиеся фоны: jpg/jpeg/png/webp (пустая папка → скрыто, остаётся CSS-градиент). -->
   <div id="bg-rotator" class="bg-rotator" aria-hidden="true">
     <div id="bg-slide-a" class="bg-slide"></div>
     <div id="bg-slide-b" class="bg-slide"></div>
@@ -525,9 +525,17 @@
     let selectedFilterTags = [];
     let textModalResolver = null;
 
-    // Rotating JPG backgrounds: timer + optional advance on track change.
-    // RU: Вращающиеся JPG-фоны: таймер + опционально смена при смене трека.
+    // Rotating backgrounds: timer + optional advance on track change.
+    // RU: Вращающиеся фоны: таймер + опционально смена при смене трека.
     const BG_ROTATE_MS = 45000;
+    // Allowed extensions → MIME (mirrors server BACKGROUND_MIME_TYPES).
+    // RU: Разрешённые расширения → MIME (зеркало серверного BACKGROUND_MIME_TYPES).
+    const BG_MIME_BY_EXT = {
+      ".jpg": "image/jpeg",
+      ".jpeg": "image/jpeg",
+      ".png": "image/png",
+      ".webp": "image/webp",
+    };
     let bgUrls = [];
     let bgIndex = 0;
     let bgUseA = true;
@@ -536,6 +544,13 @@
     const bgRotator = document.getElementById("bg-rotator");
     const bgSlideA = document.getElementById("bg-slide-a");
     const bgSlideB = document.getElementById("bg-slide-b");
+
+    /** True when URL ends with an allowed background extension.
+        RU: True, если URL заканчивается разрешённым расширением фона. */
+    function isAllowedBackgroundUrl(url) {
+      const m = String(url || "").toLowerCase().match(/(\.[a-z0-9]+)(?:\?.*)?$/);
+      return !!(m && Object.prototype.hasOwnProperty.call(BG_MIME_BY_EXT, m[1]));
+    }
 
     const trackSortSelect = document.getElementById("track-sort");
     const tagFilterChips = document.getElementById("tag-filter-chips");
@@ -816,8 +831,8 @@
     }
 
     /**
-     * Advance to the next JPG (wrap). No-op when fewer than 2 images.
-     * RU: Переход к следующему JPG (по кругу). Ничего не делает при < 2 картинках.
+     * Advance to the next background image (wrap). No-op when fewer than 2 images.
+     * RU: Переход к следующему фону (по кругу). Ничего не делает при < 2 картинках.
      */
     function advanceBackground() {
       if (bgUrls.length < 2) return;
@@ -828,6 +843,8 @@
     /**
      * Load /api/backgrounds and start timer rotation. Empty → keep CSS gradient.
      * RU: Грузит /api/backgrounds и стартует таймер. Пусто → оставляем CSS-градиент.
+     * Client keeps only URLs with allowed extensions (jpg/jpeg/png/webp).
+     * RU: Клиент оставляет только URL с разрешёнными расширениями (jpg/jpeg/png/webp).
      */
     async function initBackgrounds() {
       if (bgTimer) {
@@ -836,7 +853,9 @@
       }
       try {
         const data = await api("/api/backgrounds");
-        bgUrls = (data.backgrounds || []).map((b) => b.url).filter(Boolean);
+        bgUrls = (data.backgrounds || [])
+          .map((b) => b.url)
+          .filter((url) => url && isAllowedBackgroundUrl(url));
       } catch (_) {
         bgUrls = [];
       }
