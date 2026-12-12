@@ -87,6 +87,16 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
 
 7. **Run / Запуск**
 
+   Prefer the watchdog so UI **Перезапуск** can relaunch the process (SOU-24):
+
+   Предпочтительнее watchdog, чтобы UI **Перезапуск** мог поднять процесс снова (SOU-24):
+
+   ```powershell
+   python scripts/run_watchdog.py
+   ```
+
+   Or bare (no auto-relaunch / без авто-relaunch):
+
    ```powershell
    python app.py
    ```
@@ -189,6 +199,16 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
 
 7. **Run / Запуск**
 
+   Prefer the watchdog so UI **Перезапуск** can relaunch the process (SOU-24):
+
+   Предпочтительнее watchdog, чтобы UI **Перезапуск** мог поднять процесс снова (SOU-24):
+
+   ```bash
+   python scripts/run_watchdog.py
+   ```
+
+   Or bare (no auto-relaunch / без авто-relaunch):
+
    ```bash
    python app.py
    ```
@@ -204,6 +224,27 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
    ```
 
    Hermetic / офлайн: temp upload dir + SQLite; Discord client mocked; no token required.
+
+## Restart bot and server (SOU-24)
+
+Single process (Flask + Discord). Prefer watchdog relaunch over in-process restart.
+
+Один процесс (Flask + Discord). Предпочтительнее watchdog relaunch, не хрупкий in-process restart.
+
+| Piece | Role |
+|-------|------|
+| `scripts/run_watchdog.py` | Spawns `app.py`, sets `SOUNDDECK_WATCHDOG=1`, relaunches on exit code **75** |
+| `POST /api/system/restart` | Localhost-only when bound to loopback; schedules exit 75 when armed |
+| UI **Перезапуск** | Confirms, calls the API, polls until the server is back |
+| Docker Compose | Sets `SOUNDDECK_WATCHDOG=1` + `restart: unless-stopped` |
+
+**Cleared on restart / Сбрасывается при restart:** in-memory queue and nowPlaying. SQLite library + uploads survive.
+
+**Safe failure modes / Безопасные отказы:**
+
+- Without `SOUNDDECK_WATCHDOG=1` → `503` `restart_unavailable` (bare `python app.py` will not exit)
+- Non-loopback client while `FLASK_HOST=127.0.0.1` → `403` `restart_forbidden`
+- When `FLASK_HOST=0.0.0.0` (Docker), any API client may restart (same trust as the rest of the unauthenticated API)
 
 ## Docker
 
@@ -300,6 +341,7 @@ CI публикует образ при каждом push в `main` и на git-
    docker run -d --name sounddeck --restart unless-stopped \
      -p 5000:5000 \
      --env-file .env \
+     -e SOUNDDECK_WATCHDOG=1 \
      -e SOUNDDECK_UPLOAD_DIR=/data/uploads \
      -e SOUNDDECK_BACKGROUNDS_DIR=/data/backgrounds \
      -e SOUNDDECK_DB_PATH=/data/sounddeck.db \
@@ -342,8 +384,8 @@ python scripts/migrate_to_data_dir.py
 
 - Audio files live in `data/uploads/`; metadata (`index`, `originalName`, `nickname`, `tags`) in `data/sounddeck.db`
 - Rename changes **nickname only** (stable file id)
-- Queue is **in-memory** (lost on restart)
-- Localhost only — no auth / no slash commands in v1
+- Queue is **in-memory** (lost on restart — use UI **Перезапуск** / `POST /api/system/restart` with watchdog or Compose)
+- Localhost only — no auth / no slash commands in v1 (Docker may bind `0.0.0.0`)
 - Without `DISCORD_TOKEN`, the library + queue UI still work; Discord controls stay disabled
 
 ## Rotating backgrounds

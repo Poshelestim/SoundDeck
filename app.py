@@ -16,6 +16,12 @@ from flask import Flask, jsonify, render_template, request, send_from_directory
 
 from bot import DiscordBotService
 from queue_service import QueueFullError, QueueService
+from restart_control import (
+    ENV_WATCHDOG,
+    client_may_restart,
+    restart_armed,
+    schedule_process_exit,
+)
 from sound_manager import SoundManager, SoundManagerError
 
 load_dotenv()
@@ -120,6 +126,9 @@ def create_app(
 
     flask_app = Flask(__name__)
     flask_app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
+    # Bind host used by restart ACL (loopback-only vs Docker 0.0.0.0) — SOU-24.
+    # RU: Host bind для ACL restart (только loopback vs Docker 0.0.0.0) — SOU-24.
+    flask_app.config["SOUNDDECK_BIND_HOST"] = os.getenv("FLASK_HOST", "127.0.0.1")
 
     sounds = SoundManager(upload_dir=UPLOAD_DIR, db_path=DB_PATH)
     queue = QueueService()
@@ -786,6 +795,55 @@ def _register_routes(flask_app: Flask) -> None:
         RU: Алиас stop очереди под префиксом Discord API.
         """
         return api_queue_stop()
+
+    @flask_app.post("/api/system/restart")
+    def api_system_restart():
+        """Exit so a watchdog / Docker restart policy can relaunch the process (SOU-24).
+        RU: Выход, чтобы watchdog / Docker restart policy подняли процесс снова (SOU-24).
+
+        Localhost-only when bound to loopback (no ``X-Forwarded-For`` trust). If
+        ``FLASK_HOST`` is ``0.0.0.0``/``::`` (Docker), any API client may restart —
+        same trust as the rest of the unauthenticated API.
+        Requires ``SOUNDDECK_WATCHDOG=1`` (set by ``scripts/run_watchdog.py`` or Compose).
+        In-memory queue and nowPlaying are cleared on relaunch — documented in the body.
+        RU: Только localhost при bind на loopback (без доверия ``X-Forwarded-For``). Если
+        ``FLASK_HOST`` = ``0.0.0.0``/``::`` (Docker), любой клиент API может restart —
+        та же модель доверия, что у остального API без auth.
+        Нужен ``SOUNDDECK_WATCHDOG=1`` (ставит ``scripts/run_watchdog.py`` или Compose).
+        Очередь и nowPlaying в памяти сбрасываются при relaunch — указано в теле ответа.
+        """
+        bind_host = flask_app.config.get("SOUNDDECK_BIND_HOST")
+        if not client_may_restart(request.remote_addr, bind_host):
+            return _error(
+                "Restart is localhost-only while bound to loopback",
+                403,
+                code="restart_forbidden",
+            )
+        if not restart_armed():
+            return _error(
+                f"Restart unavailable: set {ENV_WATCHDOG}=1 via "
+                "scripts/run_watchdog.py or Docker Compose",
+                503,
+                code="restart_unavailable",
+            )
+        # Respond first; exit shortly after so the client gets JSON.
+        # RU: Сначала ответ; выход чуть позже, чтобы клиент получил JSON.
+        schedule_process_exit()
+        return jsonify(
+            {
+                "ok": True,
+                "restarting": True,
+                "queueClearedOnRestart": True,
+                "message": (
+                    "Restarting: in-memory queue and nowPlaying will be empty "
+                    "after relaunch"
+                ),
+                "messageRu": (
+                    "Перезапуск: очередь и nowPlaying в памяти будут пусты "
+                    "после relaunch"
+                ),
+            }
+        )
 
 
 def _startup() -> None:

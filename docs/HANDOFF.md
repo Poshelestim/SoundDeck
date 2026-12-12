@@ -59,7 +59,8 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 | `requirements.txt`, `.env.example`, `README.md`, `pytest.ini` | deps (`davey>=0.1.7,<0.2`) / config / docs / pytest |
 | `data/` | Default local SQLite + uploads + backgrounds (SOU-47); Compose mounts `./data` → `/data` |
 | `scripts/migrate_to_data_dir.py` | One-shot move from legacy root `uploads/` / `backgrounds/` / `sounddeck.db` |
-| `Dockerfile`, `docker-compose.yml`, `docker-entrypoint.sh` | Image + preferred data-dir volume + `SOUNDDECK_*` |
+| `scripts/run_watchdog.py`, `restart_control.py` | SOU-24: watchdog relaunch + localhost `/api/system/restart` (queue clears) |
+| `Dockerfile`, `docker-compose.yml`, `docker-entrypoint.sh` | Image + preferred data-dir volume + `SOUNDDECK_*` + watchdog arm |
 
 Store (не в git): plan, preferences, test inventory, handoff source in Cursor Project store. This file is the repo mirror.
 
@@ -87,7 +88,7 @@ Store (не в git): plan, preferences, test inventory, handoff source in Cursor
 2. **Activate** — Windows: `.venv\Scripts\activate`; Unix: `source .venv/bin/activate`
 3. **Deps / Зависимости** — `pip install -r requirements.txt`
 4. **Env** — `cp .env.example .env`; set `DISCORD_TOKEN` (and optional guild/channel defaults). Do not commit `.env` / secrets.
-5. **Run / Запуск** — `python app.py`; open `http://127.0.0.1:5000`. Needs **Python 3.10+**, **FFmpeg on PATH**, bot **Connect + Speak**. Without `DISCORD_TOKEN`, library + queue UI still work; Discord controls stay disabled. Data defaults under `data/` (override via `SOUNDDECK_*`). Legacy root → `python scripts/migrate_to_data_dir.py`.
+5. **Run / Запуск** — prefer `python scripts/run_watchdog.py` (SOU-24 UI restart); or `python app.py`; open `http://127.0.0.1:5000`. Needs **Python 3.10+**, **FFmpeg on PATH**, bot **Connect + Speak**. Without `DISCORD_TOKEN`, library + queue UI still work; Discord controls stay disabled. Data defaults under `data/` (override via `SOUNDDECK_*`). Legacy root → `python scripts/migrate_to_data_dir.py`. Restart: `POST /api/system/restart` + Compose `SOUNDDECK_WATCHDOG=1` / `restart: unless-stopped`; in-memory queue clears.
 6. **Tests / Тесты** — `python -m pytest -q --timeout=10` (hermetic; Discord mocked). Details: repo `README.md`.
 7. **Windows agent-shell FFmpeg PATH** — Discord can be **ready** but play fails with `ffmpeg was not found` after a restart from an agent shell.
    - **Symptom / Симптом:** bot online / API `ready`, enqueue/play → `ClientException: ffmpeg was not found`.
