@@ -51,9 +51,9 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
    copy .env.example .env
    ```
 
-   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`.
+   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (default 50 MiB — see **Hard limits**).
 
-   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`.
+   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (по умолчанию 50 МиБ — см. **Hard limits**).
 
    **Do not commit `.env` / secrets. / Не коммитьте `.env` и секреты.**
 
@@ -160,9 +160,9 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
    cp .env.example .env
    ```
 
-   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`.
+   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (default 50 MiB — see **Hard limits**).
 
-   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`.
+   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (по умолчанию 50 МиБ — см. **Hard limits**).
 
    **Do not commit `.env` / secrets. / Не коммитьте `.env` и секреты.**
 
@@ -382,11 +382,34 @@ python scripts/migrate_to_data_dir.py
 
 Миграция со старых путей в корне репозитория — тем же скриптом (`--dry-run` сначала).
 
+## Hard limits / Жёсткие лимиты
+
+Operator-facing caps enforced in code (not every constant — the ones that change day-to-day use).
+
+Операторские потолки в коде (не каждая константа — то, что влияет на повседневное использование).
+
+| Limit / Лимит | Default | Notes |
+|---------------|---------|--------|
+| Max upload / request body | **50 MiB** | `SOUNDDECK_MAX_UPLOAD_BYTES` (bytes; default `52428800`). Sets Flask `MAX_CONTENT_LENGTH` + SoundManager check. Empty/invalid/≤0 → default. |
+| Audio formats | `.mp3` `.wav` `.flac` `.m4a` | Allow-list only (`ALLOWED_EXTENSIONS`) |
+| Free disk before upload | **≥ 1 GiB** free on uploads volume | POST `/api/tracks` → `507` `insufficient_disk` |
+| Duplicate audio | SHA-256 `content_hash` | Same bytes → `409` `duplicate_track` (no second copy) |
+| Pending queue | **15** | Now-playing excluded; full → `409` `queue_full` |
+| Track volume | **0–200%** (`0.0–2.0`) | Browser preview HTML audio capped at 100% |
+| Target LUFS | **−16** default; clamp **−50…0** | `GET`·`PATCH /api/settings` (`targetLufs`) |
+| Auto-fill queue | **off** | Settings toggle; fills pending up to queue max |
+
+Example override (10 MiB):
+
+```bash
+SOUNDDECK_MAX_UPLOAD_BYTES=10485760 python app.py
+```
+
 ## v1 notes
 
-- Audio files live in `data/uploads/`; metadata (`index`, `originalName`, `nickname`, `tags`) in `data/sounddeck.db`
+- Audio files live in `data/uploads/`; metadata (`index`, `originalName`, `nickname`, `tags`, `contentHash`) in `data/sounddeck.db`
 - Rename changes **nickname only** (stable file id)
-- Queue is **in-memory** (lost on restart — use UI **Перезапуск** / `POST /api/system/restart` with watchdog or Compose)
+- Queue is **in-memory** (lost on restart — use UI **Перезапуск** / `POST /api/system/restart` with watchdog or Compose); pending cap **15**
 - Localhost only — no auth / no slash commands in v1 (Docker may bind `0.0.0.0`)
 - Without `DISCORD_TOKEN`, the library + queue UI still work; Discord controls stay disabled
 
