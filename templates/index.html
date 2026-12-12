@@ -129,7 +129,7 @@
     button.ghost { background: transparent; }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
 
-    input[type="text"], input[type="file"], select {
+    input[type="text"], input[type="file"], input[type="number"], select {
       width: 100%;
       border: 1px solid var(--line);
       background: rgba(0, 0, 0, 0.28);
@@ -289,6 +289,15 @@
             <label for="tags">Теги (через запятую, необязательно)</label>
             <input id="tags" name="tags" type="text" placeholder="sfx, meme, intro">
           </div>
+          <div class="row" style="align-items:center;">
+            <!-- Default ON: meme/sfx packs vary wildly; opt out per upload if needed.
+                 RU: По умолчанию ВКЛ: громкость мемов/sfx гуляет; снять галочку можно на загрузке. -->
+            <label for="auto-loudness" style="display:flex;gap:8px;align-items:center;color:var(--text);cursor:pointer;">
+              <input id="auto-loudness" name="autoLoudness" type="checkbox" value="1" checked>
+              авторегулировка громкости
+            </label>
+          </div>
+          <p class="hint" style="margin:0 0 8px;">При включении измеряет LUFS (FFmpeg) и ставит volume под глобальную цель — без перекодирования.</p>
           <div class="row">
             <button class="primary" type="submit">Добавить</button>
           </div>
@@ -325,6 +334,14 @@
             <button id="btn-leave" type="button">Leave</button>
           </div>
           <p id="discord-detail" class="hint" style="margin-top:12px;"></p>
+          <div class="field" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line);">
+            <label for="target-lufs">Цель громкости (LUFS)</label>
+            <div class="row">
+              <input id="target-lufs" type="number" step="0.5" min="-30" max="-5" value="-16" style="width:7rem;flex:0 0 auto;">
+              <button id="btn-save-target-lufs" class="ghost" type="button">Сохранить</button>
+            </div>
+            <p class="hint" style="margin:6px 0 0;">Для новых загрузок с авторегулировкой. Уже сохранённые треки не пересчитываются.</p>
+          </div>
         </section>
 
         <section class="panel">
@@ -686,13 +703,32 @@
     document.getElementById("upload-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      const autoLoudness = document.getElementById("auto-loudness");
+      // Unchecked checkboxes are omitted from FormData — send explicit 0/1.
+      // RU: Снятый checkbox не попадает в FormData — шлём явный 0/1.
+      fd.set("autoLoudness", autoLoudness && autoLoudness.checked ? "1" : "0");
       try {
         await api("/api/tracks", { method: "POST", body: fd });
+        const keepAuto = autoLoudness ? autoLoudness.checked : true;
         e.target.reset();
+        if (autoLoudness) autoLoudness.checked = keepAuto;
         await refreshTracks();
         toast("Трек добавлен");
       } catch (err) { toast(err.message, true); }
     });
+
+    document.getElementById("btn-save-target-lufs").onclick = async () => {
+      const input = document.getElementById("target-lufs");
+      try {
+        const data = await api("/api/settings", {
+          method: "PATCH",
+          body: JSON.stringify({ targetLufs: Number(input.value) }),
+        });
+        const next = data.settings?.targetLufs ?? data.targetLufs;
+        if (next != null) input.value = String(next);
+        toast(`Цель LUFS: ${input.value}`);
+      } catch (e) { toast(e.message, true); }
+    };
 
     guildSelect.addEventListener("change", () => fillChannels());
 
@@ -733,7 +769,18 @@
       } catch (e) { toast(e.message, true); }
     };
 
+    async function refreshSettings() {
+      const data = await api("/api/settings");
+      const input = document.getElementById("target-lufs");
+      const target = data.settings?.targetLufs;
+      if (input && target != null) input.value = String(target);
+      const autoDefault = data.settings?.defaults?.autoLoudnessOnUpload;
+      const auto = document.getElementById("auto-loudness");
+      if (auto && typeof autoDefault === "boolean") auto.checked = autoDefault;
+    }
+
     async function boot() {
+      await refreshSettings();
       await refreshTracks();
       await refreshQueue();
       await refreshDiscord();

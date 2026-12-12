@@ -17,6 +17,9 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 DEFAULT_TRACK_VOLUME = 1.0
 MIN_TRACK_VOLUME = 0.0
 MAX_TRACK_VOLUME = 2.0
+# Settings keys persisted in the same SQLite file as tracks.
+# RU: Ключи настроек в том же файле SQLite, что и tracks.
+SETTING_TARGET_LUFS = "target_lufs"
 
 
 class SoundManagerError(Exception):
@@ -60,8 +63,8 @@ class SoundManager:
         return conn
 
     def _init_db(self) -> None:
-        """Create the tracks table if needed; migrate volume onto older DBs.
-        RU: Создаёт таблицу tracks при необходимости; мигрирует volume на старых БД.
+        """Create tracks/settings tables; migrate volume onto older DBs.
+        RU: Создаёт таблицы tracks/settings; мигрирует volume на старых БД.
         """
         with self._connect() as conn:
             conn.execute(
@@ -81,6 +84,14 @@ class SoundManager:
             # Existing installs created tracks without volume — add it safely.
             # RU: Старые установки создали tracks без volume — добавляем безопасно.
             self._ensure_volume_column(conn)
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
             conn.commit()
 
     def _ensure_volume_column(self, conn: sqlite3.Connection) -> None:
@@ -156,14 +167,97 @@ class SoundManager:
             row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
         return self._row_to_track(row) if row else None
 
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        """Read a string setting from the settings table.
+        RU: Читает строковую настройку из таблицы settings.
+        """
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key = ?",
+                (key,),
+            ).fetchone()
+        if row is None:
+            return default
+        return str(row["value"])
+
+    def set_setting(self, key: str, value: str) -> None:
+        """Upsert a string setting into the settings table.
+        RU: Upsert строковой настройки в таблицу settings.
+        """
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO settings (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, str(value)),
+            )
+            conn.commit()
+
+    def get_target_lufs(self) -> float:
+        """Return the global loudness target (LUFS); default −16.
+        RU: Возвращает глобальную цель громкости (LUFS); по умолчанию −16.
+        """
+        from loudness import DEFAULT_TARGET_LUFS, clamp_target_lufs
+
+        raw = self.get_setting(SETTING_TARGET_LUFS)
+        if raw is None or str(raw).strip() == "":
+            return DEFAULT_TARGET_LUFS
+        try:
+            return clamp_target_lufs(raw)
+        except ValueError:
+            return DEFAULT_TARGET_LUFS
+
+    def set_target_lufs(self, raw: Any) -> float:
+        """Persist a clamped global loudness target (LUFS).
+        RU: Сохраняет ограниченную глобальную цель громкости (LUFS).
+        """
+        from loudness import clamp_target_lufs
+
+        try:
+            value = clamp_target_lufs(raw)
+        except ValueError as exc:
+            raise SoundManagerError(str(exc), 400) from exc
+        self.set_setting(SETTING_TARGET_LUFS, f"{value:.4g}")
+        return value
+
+    def get_settings(self) -> dict[str, Any]:
+        """JSON-friendly app settings snapshot (target LUFS + defaults).
+        RU: JSON-снимок настроек приложения (цель LUFS + значения по умолчанию).
+        """
+        from loudness import (
+            DEFAULT_TARGET_LUFS,
+            MAX_TARGET_LUFS,
+            MIN_TARGET_LUFS,
+        )
+
+        return {
+            "targetLufs": self.get_target_lufs(),
+            "defaults": {
+                "targetLufs": DEFAULT_TARGET_LUFS,
+                "minTargetLufs": MIN_TARGET_LUFS,
+                "maxTargetLufs": MAX_TARGET_LUFS,
+                # Upload checkbox defaults ON — most meme/sfx packs vary wildly.
+                # RU: Чекбокс загрузки по умолчанию ВКЛ — громкость мемов/sfx сильно гуляет.
+                "autoLoudnessOnUpload": True,
+            },
+        }
+
     def add_track(
         self,
         file_storage,
         nickname: str | None = None,
         tags: list[str] | None = None,
+        *,
+        auto_loudness: bool = False,
     ) -> dict[str, Any]:
         """Validate, save, and register a new uploaded audio file.
         RU: Проверяет, сохраняет и регистрирует новый загруженный аудиофайл.
+
+        When auto_loudness is True, measure integrated LUFS and set volume so
+        playback gain matches the global target (file is not re-encoded).
+        RU: При auto_loudness=True измеряет LUFS и ставит volume под глобальную
+        цель (файл не перекодируется).
         """
         if file_storage is None or not getattr(file_storage, "filename", None):
             raise SoundManagerError("No file provided", 400)
@@ -192,11 +286,21 @@ class SoundManager:
         dest = self.upload_dir / filename
         display_name = (nickname or Path(original_name).stem).strip() or Path(original_name).stem
         tag_list = [str(t).strip() for t in (tags or []) if str(t).strip()]
+        volume = DEFAULT_TRACK_VOLUME
 
         try:
             file_storage.save(dest)
         except Exception as exc:  # noqa: BLE001
             raise SoundManagerError(f"Failed to save file: {exc}", 500) from exc
+
+        if auto_loudness:
+            # Prefer writing volume over re-encoding; failures keep default 1.0.
+            # RU: Предпочитаем писать volume вместо перекодирования; сбой → 1.0.
+            from loudness import suggest_volume_for_file
+
+            suggested = suggest_volume_for_file(dest, self.get_target_lufs())
+            if suggested is not None:
+                volume = suggested
 
         try:
             with self._connect() as conn:
@@ -215,7 +319,7 @@ class SoundManager:
                         original_name,
                         display_name,
                         json.dumps(tag_list, ensure_ascii=False),
-                        DEFAULT_TRACK_VOLUME,
+                        volume,
                     ),
                 )
                 conn.commit()
