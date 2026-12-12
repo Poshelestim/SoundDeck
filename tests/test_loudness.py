@@ -172,6 +172,9 @@ def test_api_settings_and_auto_loudness_upload(flask_client):
     assert body["ok"] is True
     assert body["settings"]["targetLufs"] == DEFAULT_TARGET_LUFS
     assert body["settings"]["defaults"]["autoLoudnessOnUpload"] is True
+    # Rotate interval ships in the same settings snapshot (default 45s).
+    # RU: Интервал ротации в том же снимке settings (по умолчанию 45 с).
+    assert body["settings"]["backgroundRotateSeconds"] == 45
 
     patched = flask_client.patch("/api/settings", json={"targetLufs": -18})
     assert patched.status_code == 200

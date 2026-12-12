@@ -230,27 +230,44 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.get("/api/settings")
     def api_get_settings():
-        """Return global app settings (loudness target LUFS).
-        RU: Возвращает глобальные настройки приложения (цель громкости LUFS).
+        """Return global app settings (LUFS target + background rotate interval).
+        RU: Возвращает глобальные настройки (цель LUFS + интервал смены фонов).
         """
         return jsonify({"ok": True, "settings": sounds.get_settings()})
 
     @flask_app.patch("/api/settings")
     def api_patch_settings():
-        """Update global settings; currently targetLufs only.
-        RU: Обновляет глобальные настройки; пока только targetLufs.
+        """Update global settings: targetLufs and/or backgroundRotateSeconds.
+        RU: Обновляет глобальные настройки: targetLufs и/или backgroundRotateSeconds.
 
-        Changing the target alone does not recompute existing track volumes —
+        Changing the LUFS target alone does not recompute existing track volumes —
         use POST /api/settings/recompute-volumes for that.
-        RU: Смена цели сама по себе не пересчитывает volume существующих треков —
+        RU: Смена цели LUFS сама по себе не пересчитывает volume существующих треков —
         для этого POST /api/settings/recompute-volumes.
         """
         data = request.get_json(silent=True) or {}
-        if "targetLufs" not in data and "target_lufs" not in data:
-            return _error("targetLufs is required")
-        raw = data.get("targetLufs", data.get("target_lufs"))
-        value = sounds.set_target_lufs(raw)
-        return jsonify({"ok": True, "settings": sounds.get_settings(), "targetLufs": value})
+        has_lufs = "targetLufs" in data or "target_lufs" in data
+        has_rotate = (
+            "backgroundRotateSeconds" in data or "background_rotate_seconds" in data
+        )
+        if not has_lufs and not has_rotate:
+            return _error(
+                "targetLufs or backgroundRotateSeconds is required",
+            )
+        payload: dict = {"ok": True, "settings": None}
+        if has_lufs:
+            raw = data.get("targetLufs", data.get("target_lufs"))
+            payload["targetLufs"] = sounds.set_target_lufs(raw)
+        if has_rotate:
+            raw_rotate = data.get(
+                "backgroundRotateSeconds",
+                data.get("background_rotate_seconds"),
+            )
+            payload["backgroundRotateSeconds"] = sounds.set_background_rotate_seconds(
+                raw_rotate
+            )
+        payload["settings"] = sounds.get_settings()
+        return jsonify(payload)
 
     @flask_app.post("/api/settings/recompute-volumes")
     def api_recompute_volumes():

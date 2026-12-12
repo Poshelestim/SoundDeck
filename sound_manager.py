@@ -20,6 +20,12 @@ MAX_TRACK_VOLUME = 2.0
 # Settings keys persisted in the same SQLite file as tracks.
 # RU: Ключи настроек в том же файле SQLite, что и tracks.
 SETTING_TARGET_LUFS = "target_lufs"
+SETTING_BACKGROUND_ROTATE_SECONDS = "background_rotate_seconds"
+# Default / clamp for UI background rotation interval (seconds).
+# RU: Значение по умолчанию / clamp интервала смены фонов UI (секунды).
+DEFAULT_BACKGROUND_ROTATE_SECONDS = 45
+MIN_BACKGROUND_ROTATE_SECONDS = 5
+MAX_BACKGROUND_ROTATE_SECONDS = 600
 
 
 class SoundManagerError(Exception):
@@ -278,8 +284,10 @@ class SoundManager:
         """Read a string setting from the settings table.
         RU: Читает строковую настройку из таблицы settings.
 
-        Low-level KV used by get_target_lufs; missing keys return default.
-        RU: Низкоуровневый KV для get_target_lufs; нет ключа → default.
+        Low-level KV used by get_target_lufs / get_background_rotate_seconds;
+        missing keys return default.
+        RU: Низкоуровневый KV для get_target_lufs / get_background_rotate_seconds;
+        нет ключа → default.
         """
         with self._connect() as conn:
             row = conn.execute(
@@ -306,6 +314,58 @@ class SoundManager:
                 (key, str(value)),
             )
             conn.commit()
+
+    @staticmethod
+    def clamp_background_rotate_seconds(raw: Any) -> int:
+        """Parse and clamp background rotation interval into 5–600 seconds.
+        RU: Парсит и ограничивает интервал смены фонов в диапазон 5–600 секунд.
+
+        Used by set_background_rotate_seconds / GET settings defaults for the UI.
+        RU: Используется set_background_rotate_seconds / defaults в GET settings для UI.
+        """
+        try:
+            value = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("backgroundRotateSeconds must be a number") from exc
+        # NaN / inf are not usable intervals.
+        # RU: NaN / inf — недопустимый интервал.
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError("backgroundRotateSeconds must be a number")
+        return int(
+            max(
+                MIN_BACKGROUND_ROTATE_SECONDS,
+                min(MAX_BACKGROUND_ROTATE_SECONDS, round(value)),
+            )
+        )
+
+    def get_background_rotate_seconds(self) -> int:
+        """Return background rotation interval in seconds; default 45.
+        RU: Возвращает интервал смены фонов в секундах; по умолчанию 45.
+
+        Corrupt/missing settings rows fall back to DEFAULT_BACKGROUND_ROTATE_SECONDS.
+        RU: Битые/пустые settings → DEFAULT_BACKGROUND_ROTATE_SECONDS.
+        """
+        raw = self.get_setting(SETTING_BACKGROUND_ROTATE_SECONDS)
+        if raw is None or str(raw).strip() == "":
+            return DEFAULT_BACKGROUND_ROTATE_SECONDS
+        try:
+            return self.clamp_background_rotate_seconds(raw)
+        except ValueError:
+            return DEFAULT_BACKGROUND_ROTATE_SECONDS
+
+    def set_background_rotate_seconds(self, raw: Any) -> int:
+        """Persist a clamped background rotation interval (seconds).
+        RU: Сохраняет ограниченный интервал смены фонов (секунды).
+
+        UI restarts the rotator timer after a successful PATCH.
+        RU: UI перезапускает таймер ротатора после успешного PATCH.
+        """
+        try:
+            value = self.clamp_background_rotate_seconds(raw)
+        except ValueError as exc:
+            raise SoundManagerError(str(exc), 400) from exc
+        self.set_setting(SETTING_BACKGROUND_ROTATE_SECONDS, str(value))
+        return value
 
     def get_target_lufs(self) -> float:
         """Return the global loudness target (LUFS); default −16.
@@ -409,11 +469,11 @@ class SoundManager:
         }
 
     def get_settings(self) -> dict[str, Any]:
-        """JSON-friendly app settings snapshot (target LUFS + defaults).
-        RU: JSON-снимок настроек приложения (цель LUFS + значения по умолчанию).
+        """JSON-friendly app settings snapshot (LUFS + background rotate + defaults).
+        RU: JSON-снимок настроек (LUFS + интервал фонов + значения по умолчанию).
 
-        Exposed as GET /api/settings for the upload checkbox + LUFS UI controls.
-        RU: Отдаётся как GET /api/settings для checkbox загрузки и UI цели LUFS.
+        Exposed as GET /api/settings for upload checkbox, LUFS, and rotator UI.
+        RU: Отдаётся как GET /api/settings для checkbox загрузки, LUFS и UI ротатора.
         """
         from loudness import (
             DEFAULT_TARGET_LUFS,
@@ -423,10 +483,14 @@ class SoundManager:
 
         return {
             "targetLufs": self.get_target_lufs(),
+            "backgroundRotateSeconds": self.get_background_rotate_seconds(),
             "defaults": {
                 "targetLufs": DEFAULT_TARGET_LUFS,
                 "minTargetLufs": MIN_TARGET_LUFS,
                 "maxTargetLufs": MAX_TARGET_LUFS,
+                "backgroundRotateSeconds": DEFAULT_BACKGROUND_ROTATE_SECONDS,
+                "minBackgroundRotateSeconds": MIN_BACKGROUND_ROTATE_SECONDS,
+                "maxBackgroundRotateSeconds": MAX_BACKGROUND_ROTATE_SECONDS,
                 # Upload checkbox defaults ON — most meme/sfx packs vary wildly.
                 # RU: Чекбокс загрузки по умолчанию ВКЛ — громкость мемов/sfx сильно гуляет.
                 "autoLoudnessOnUpload": True,

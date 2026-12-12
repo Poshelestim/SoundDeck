@@ -34,7 +34,7 @@ Open `http://127.0.0.1:5000`.
 
 ## Rotating backgrounds
 
-Drop `.jpg` / `.jpeg` / `.png` / `.webp` / `.gif` files into `backgrounds/` (next to `app.py`). The UI rotates them as a full-bleed layer behind the board (timer ~45s; also advances when the now-playing track changes). A dim overlay keeps text readable. An empty folder keeps the default gradient — no errors.
+Drop `.jpg` / `.jpeg` / `.png` / `.webp` / `.gif` files into `backgrounds/` (next to `app.py`). The UI rotates them as a full-bleed layer behind the board (also advances when the now-playing track changes). Rotation interval defaults to **45s** and is configurable via Discord-panel settings / `GET`·`PATCH /api/settings` (`backgroundRotateSeconds`, clamped 5–600, persisted in SQLite). A dim overlay keeps text readable. An empty folder keeps the default gradient — no errors.
 
 Image bytes are gitignored; see `backgrounds/README.md`. Reload the page after adding or removing files.
 
