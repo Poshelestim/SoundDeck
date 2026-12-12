@@ -339,7 +339,9 @@
             <div class="row">
               <input id="target-lufs" type="number" step="0.5" min="-50" max="0" value="-16" style="width:7rem;flex:0 0 auto;">
               <button id="btn-save-target-lufs" class="ghost" type="button">Сохранить</button>
-              <button id="btn-recompute-volumes" class="ghost" type="button">Пересчитать все</button>
+            </div>
+            <div class="row" style="margin-top:8px;">
+              <button id="btn-recompute-volumes" class="primary" type="button">Пересчитать все</button>
             </div>
             <p class="hint" style="margin:6px 0 0;">Новые загрузки с авторегулировкой берут цель сразу. «Пересчитать все» заново меряет LUFS и обновляет volume у существующих треков (без перекодирования).</p>
           </div>
