@@ -39,7 +39,7 @@ GET /api/tracks?sort=name&page=1&limit=50
 
 ### `POST /api/tracks`
 
-Multipart upload. Form fields: `file` (required), optional `nickname`, `tags` (comma-separated), optional `autoLoudness` / `auto_loudness` (truthy: `1`/`true`/`yes`/`on`; default **off** when omitted).
+Multipart upload. Form fields: `file` (required), optional `nickname`, `tags` (comma-separated).
 
 **Guards (before / during save)**
 
@@ -52,7 +52,7 @@ Multipart upload. Form fields: `file` (required), optional `nickname`, `tags` (c
 
 Success: **201** `{"ok": true, "track": {...}}`.
 
-`autoLoudness` on the form measures FFmpeg loudnorm `input_i` and sets `track.volume` toward the global target LUFS **without re-encoding**. See [Pending: global autoLoudness](#pending-open-prs) — [PR #45](https://github.com/Poshelestim/SoundDeck/pull/45) moves this to a global settings toggle.
+**Loudness (SOU-55):** when the global `autoLoudness` setting is on (`GET`/`PATCH /api/settings`, default **on**), upload measures FFmpeg loudnorm `input_i` and sets `track.volume` toward the global target LUFS **without re-encoding**. Per-upload multipart `autoLoudness` / `auto_loudness` fields are **ignored**.
 
 ### `PATCH /api/tracks/<track_id>`
 
@@ -101,10 +101,13 @@ Returns global settings:
     "targetLufs": -16.0,
     "backgroundRotateSeconds": 45,
     "autoFillQueue": false,
-    "autoFillTags": []
+    "autoFillTags": [],
+    "autoLoudness": true
   }
 }
 ```
+
+`autoLoudness` (SOU-55) is a **global** SQLite toggle (default **on**). It applies to every new upload; it is not per-track metadata and not a multipart form field on `POST /api/tracks`.
 
 ### `PATCH /api/settings`
 
@@ -116,6 +119,7 @@ JSON; at least one of:
 | `backgroundRotateSeconds` / `background_rotate_seconds` | Clamp **5…600** (default **45**) |
 | `autoFillQueue` / `auto_fill_queue` | Bool; refill empty pending up to queue max |
 | `autoFillTags` / `auto_fill_tags` | Tag list / comma string (OR filter; empty = full library) |
+| `autoLoudness` / `auto_loudness` | Bool (or `1`/`true`/`yes`/`on` vs `0`/`false`/`no`/`off`). Global for **new** uploads; invalid value → **400** |
 
 ### `POST /api/settings/recompute-volumes`
 
@@ -205,12 +209,6 @@ GET /api/tracks/suggest-tags?filename=&nickname=
 ```
 
 Response: `{ "ok": true, "suggestedTags": [...], "filename", "nickname" }` — existing library tag spellings matched against filename stem / nickname (case-insensitive tokens). Advisory only; clients must not auto-apply without user confirmation.
-
-### Global `autoLoudness` — [PR #45](https://github.com/Poshelestim/SoundDeck/pull/45) (open, SOU-55)
-
-**Today on `main`:** per-upload multipart `autoLoudness` / `auto_loudness` on `POST /api/tracks` (default off when omitted).
-
-**After #45:** `autoLoudness` becomes a **global** SQLite settings key (default **on**), exposed on `GET` / `PATCH /api/settings`. Upload form field is ignored; every new upload follows the setting.
 
 ### Multi-select batch enqueue / bulk tags — [PR #41](https://github.com/Poshelestim/SoundDeck/pull/41) (open, SOU-33)
 
