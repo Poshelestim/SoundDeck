@@ -1099,7 +1099,9 @@
 
     /**
      * Format byte counts as GiB with one decimal for the disk-free label.
+     * Invalid / negative inputs become an em dash so the UI never shows NaN.
      * RU: Форматирует байты как ГиБ с одним знаком для подписи свободного места.
+     * Невалидные / отрицательные входы → тире, чтобы UI не показывал NaN.
      */
     function formatGiB(bytes) {
       const n = Number(bytes);
@@ -1109,9 +1111,11 @@
 
     /**
      * Render uploads-volume free space from GET /api/disk (SOU-22).
-     * Disables the upload button when free &lt; 1 GiB (server still enforces).
+     * Disables #btn-upload when free &lt; 1 GiB; server still enforces on POST.
+     * Missing DOM nodes or disk payload → no-op (safe during early boot).
      * RU: Рисует свободное место тома uploads из GET /api/disk (SOU-22).
-     * Отключает кнопку загрузки при &lt; 1 ГиБ (сервер всё равно проверяет).
+     * Отключает #btn-upload при &lt; 1 ГиБ; сервер всё равно проверяет на POST.
+     * Нет узлов DOM или payload disk → no-op (безопасно на раннем boot).
      */
     function renderDisk(disk) {
       const el = document.getElementById("disk-free");
@@ -1119,6 +1123,8 @@
       if (!el || !disk) return;
       const free = formatGiB(disk.freeBytes);
       const total = formatGiB(disk.totalBytes);
+      // Treat missing uploadAllowed as allowed (older payloads / partial mocks).
+      // RU: Нет uploadAllowed → считаем разрешённым (старые payload / частичные моки).
       const allowed = disk.uploadAllowed !== false;
       el.textContent = allowed
         ? `Свободно на диске: ${free} ГБ из ${total} ГБ`
@@ -1129,8 +1135,10 @@
     }
 
     /**
-     * Fetch uploads-volume disk usage and update the upload panel.
-     * RU: Загружает место на томе uploads и обновляет панель загрузки.
+     * Fetch uploads-volume disk usage via GET /api/disk and update the upload panel.
+     * Called on boot and after upload success/failure so the label stays current.
+     * RU: Грузит место тома uploads через GET /api/disk и обновляет панель загрузки.
+     * Вызывается на boot и после успеха/отказа upload, чтобы подпись была свежей.
      */
     async function refreshDisk() {
       const data = await api("/api/disk");
