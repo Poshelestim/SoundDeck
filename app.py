@@ -87,6 +87,17 @@ def _parse_tags(raw) -> list[str]:
     raise SoundManagerError("tags must be a list or comma-separated string", 400)
 
 
+def _parse_bool(raw, default: bool = False) -> bool:
+    """Parse a form/JSON truthy flag (1/true/yes/on).
+    RU: Парсит truthy-флаг из form/JSON (1/true/yes/on).
+    """
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return raw
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _register_routes(flask_app: Flask) -> None:
     """Attach HTTP routes and error handlers to the Flask app.
     RU: Вешает HTTP-маршруты и обработчики ошибок на Flask-приложение.
@@ -115,14 +126,50 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.post("/api/tracks")
     def api_add_track():
-        """Upload a new audio file into the library (optional nickname/tags).
-        RU: Загружает новый аудиофайл в библиотеку (никнейм/теги необязательны).
+        """Upload a new audio file (optional nickname/tags/autoLoudness).
+        RU: Загружает новый аудиофайл (никнейм/теги/autoLoudness необязательны).
+
+        autoLoudness measures FFmpeg loudnorm input_i and sets track.volume to
+        the global target LUFS without re-encoding the file.
+        RU: autoLoudness меряет FFmpeg loudnorm input_i и ставит track.volume под
+        глобальный target LUFS без перекодирования файла.
         """
         file = request.files.get("file")
         nickname = request.form.get("nickname")
         tags = _parse_tags(request.form.get("tags", ""))
-        track = sounds.add_track(file, nickname=nickname, tags=tags)
+        auto_raw = request.form.get("autoLoudness")
+        if auto_raw is None:
+            auto_raw = request.form.get("auto_loudness")
+        auto_loudness = _parse_bool(auto_raw, default=False)
+        track = sounds.add_track(
+            file,
+            nickname=nickname,
+            tags=tags,
+            auto_loudness=auto_loudness,
+        )
         return jsonify({"ok": True, "track": track}), 201
+
+    @flask_app.get("/api/settings")
+    def api_get_settings():
+        """Return global app settings (loudness target LUFS).
+        RU: Возвращает глобальные настройки приложения (цель громкости LUFS).
+        """
+        return jsonify({"ok": True, "settings": sounds.get_settings()})
+
+    @flask_app.patch("/api/settings")
+    def api_patch_settings():
+        """Update global settings; currently targetLufs only.
+        RU: Обновляет глобальные настройки; пока только targetLufs.
+
+        Changing the target alone does not recompute existing track volumes.
+        RU: Смена цели сама по себе не пересчитывает volume существующих треков.
+        """
+        data = request.get_json(silent=True) or {}
+        if "targetLufs" not in data and "target_lufs" not in data:
+            return _error("targetLufs is required")
+        raw = data.get("targetLufs", data.get("target_lufs"))
+        value = sounds.set_target_lufs(raw)
+        return jsonify({"ok": True, "settings": sounds.get_settings(), "targetLufs": value})
 
     @flask_app.patch("/api/tracks/<track_id>")
     def api_update_track(track_id: str):
