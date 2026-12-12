@@ -5,6 +5,7 @@ RU: Очередь воспроизведения в памяти, общая д
 from __future__ import annotations
 
 import threading
+import time
 import uuid
 from typing import Any, Callable
 
@@ -42,12 +43,105 @@ class QueueService:
     def snapshot(self) -> dict[str, Any]:
         """Return a deep-ish copy of nowPlaying + pending queue items.
         RU: Возвращает копию nowPlaying и ожидающих элементов очереди.
+
+        When playback timing is set, nowPlaying also includes live elapsedSec
+        (and a top-level progress object) for Discord/queue status polling.
+        RU: Если задан тайминг воспроизведения, nowPlaying также содержит живой
+        elapsedSec (и top-level progress) для опроса Discord/queue status.
         """
         with self._lock:
+            now_playing = (
+                self._enrich_now_playing(dict(self._now_playing))
+                if self._now_playing
+                else None
+            )
             return {
-                "nowPlaying": dict(self._now_playing) if self._now_playing else None,
+                "nowPlaying": now_playing,
                 "queue": [dict(item) for item in self._items],
+                "progress": self._progress_from_now_playing(now_playing),
             }
+
+    @staticmethod
+    def _enrich_now_playing(item: dict[str, Any]) -> dict[str, Any]:
+        """Attach live elapsedSec from startedAt / durationSec when present.
+        RU: Добавляет живой elapsedSec из startedAt / durationSec, если они есть.
+        """
+        started_at = item.get("startedAt")
+        if started_at is None:
+            return item
+        try:
+            started = float(started_at)
+        except (TypeError, ValueError):
+            return item
+        elapsed = max(0.0, time.time() - started)
+        duration = item.get("durationSec")
+        if duration is not None:
+            try:
+                dur = float(duration)
+            except (TypeError, ValueError):
+                dur = None
+            else:
+                if dur == dur and dur > 0:
+                    # Clamp so polling cannot show past the end while after() races.
+                    # RU: Ограничиваем, чтобы опрос не показывал время после конца при гонке after().
+                    elapsed = min(elapsed, dur)
+                    item["durationSec"] = dur
+        item["elapsedSec"] = elapsed
+        item["startedAt"] = started
+        return item
+
+    @staticmethod
+    def _progress_from_now_playing(now_playing: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Build a compact progress payload for API clients that poll status/queue.
+        RU: Собирает компактный progress для API-клиентов, опрашивающих status/queue.
+        """
+        if not now_playing:
+            return None
+        if "elapsedSec" not in now_playing and now_playing.get("durationSec") is None:
+            return None
+        return {
+            "trackId": now_playing.get("trackId"),
+            "title": now_playing.get("title"),
+            "elapsedSec": now_playing.get("elapsedSec"),
+            "durationSec": now_playing.get("durationSec"),
+            "startedAt": now_playing.get("startedAt"),
+        }
+
+    def set_now_playing_timing(
+        self,
+        *,
+        duration_sec: float | None,
+        started_at: float | None = None,
+    ) -> bool:
+        """Stamp duration/start on the current nowPlaying item (play-start hook).
+        RU: Ставит duration/start на текущий nowPlaying (хук старта воспроизведения).
+
+        Returns False when nothing is playing. started_at defaults to time.time().
+        Does not notify listeners — timing is polled via snapshot, not push.
+        RU: False, если ничего не играет. started_at по умолчанию — time.time().
+        Без notify слушателям — тайминг читается опросом snapshot, не push.
+        """
+        with self._lock:
+            if self._now_playing is None:
+                return False
+            if started_at is None:
+                started_at = time.time()
+            try:
+                self._now_playing["startedAt"] = float(started_at)
+            except (TypeError, ValueError):
+                self._now_playing["startedAt"] = time.time()
+            if duration_sec is None:
+                self._now_playing["durationSec"] = None
+            else:
+                try:
+                    value = float(duration_sec)
+                except (TypeError, ValueError):
+                    value = None
+                else:
+                    if value != value or value <= 0:
+                        value = None
+                self._now_playing["durationSec"] = value
+            return True
 
     def enqueue(self, track: dict[str, Any]) -> dict[str, Any]:
         """Append a library track as a queue item and notify listeners.

@@ -264,6 +264,11 @@
       border: 1px solid rgba(61, 184, 160, 0.28);
     }
     .now strong { color: var(--accent-2); }
+    .now .time {
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      margin-left: 0.35em;
+    }
 
     .stack { display: grid; gap: 16px; }
     .hint { color: var(--muted); font-size: 0.85rem; margin: 0 0 10px; }
@@ -710,10 +715,43 @@
       }
     }
 
+    /**
+     * Format seconds as m:ss or h:mm:ss for now-playing elapsed/total.
+     * RU: Форматирует секунды как m:ss или h:mm:ss для elapsed/total now-playing.
+     */
+    function formatClock(sec) {
+      if (sec == null || !Number.isFinite(sec) || sec < 0) return null;
+      const total = Math.floor(sec);
+      const h = Math.floor(total / 3600);
+      const m = Math.floor((total % 3600) / 60);
+      const s = total % 60;
+      const mm = h > 0 ? String(m).padStart(2, "0") : String(m);
+      const ss = String(s).padStart(2, "0");
+      return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+    }
+
+    /**
+     * Build "elapsed / total" (or just elapsed) from nowPlaying / progress poll fields.
+     * RU: Собирает «elapsed / total» (или только elapsed) из полей nowPlaying / progress.
+     */
+    function formatProgressLabel(np, progress) {
+      const src = progress || np || {};
+      const elapsed = formatClock(src.elapsedSec);
+      const total = formatClock(src.durationSec);
+      if (elapsed && total) return `${elapsed} / ${total}`;
+      if (total) return `— / ${total}`;
+      if (elapsed) return elapsed;
+      return null;
+    }
+
     function renderQueue(data) {
       const np = data.nowPlaying;
+      // Prefer top-level progress (same payload as Discord status) when present.
+      // RU: Предпочитаем top-level progress (тот же payload, что Discord status), если есть.
+      const timeLabel = np ? formatProgressLabel(np, data.progress) : null;
       nowPlaying.innerHTML = np
-        ? `<strong>Сейчас:</strong> ${escapeHtml(np.title)}`
+        ? `<strong>Сейчас:</strong> ${escapeHtml(np.title)}` +
+          (timeLabel ? `<span class="time">${escapeHtml(timeLabel)}</span>` : "")
         : "<span>Сейчас: —</span>";
 
       queueList.innerHTML = "";

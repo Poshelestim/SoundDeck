@@ -9,10 +9,12 @@ import logging
 import os
 import struct
 import threading
+import time
 from typing import Any
 
 import discord
 
+from media_duration import probe_duration_seconds
 from queue_service import QueueService
 from sound_manager import (
     DEFAULT_TRACK_VOLUME,
@@ -316,6 +318,9 @@ class DiscordBotService:
         bot_user = None
         if self.client is not None and self.client.user is not None:
             bot_user = str(self.client.user)
+        # Mirror queue progress so Discord status polls carry elapsed/total too.
+        # RU: Зеркалим progress очереди, чтобы опрос Discord status тоже нёс elapsed/total.
+        progress = self.queue.snapshot().get("progress")
         return {
             "enabled": self.enabled,
             "ready": self._ready.is_set(),
@@ -332,6 +337,7 @@ class DiscordBotService:
                 "channelId": str(self.default_channel_id) if self.default_channel_id else None,
             },
             "botUser": bot_user,
+            "progress": progress,
         }
 
     def list_guilds(self) -> list[dict[str, Any]]:
@@ -777,10 +783,20 @@ class DiscordBotService:
 
             self._skip_requested = False
             self._voice.play(source, after=after_play)
+            # Stamp duration + start time for UI/API elapsed/total polling.
+            # Probe is sync/fast (ffprobe metadata); failure leaves durationSec null.
+            # RU: Ставим duration + старт для опроса elapsed/total в UI/API.
+            # Зонд синхронный/быстрый (метаданные ffprobe); сбой → durationSec null.
+            duration = probe_duration_seconds(path)
+            self.queue.set_now_playing_timing(
+                duration_sec=duration,
+                started_at=time.time(),
+            )
             logger.info(
-                "Playing %s (volume=%.2f)",
+                "Playing %s (volume=%.2f, duration=%s)",
                 item.get("title") or path,
                 volume,
+                f"{duration:.1f}s" if duration is not None else "unknown",
             )
 
     def _resolve_play_volume(self, item: dict[str, Any]) -> float:

@@ -216,6 +216,56 @@ def test_pump_queue_plays_with_mocked_voice(bot_pair, tmp_path):
     assert queue.snapshot()["queue"] == []
 
 
+def test_pump_queue_stamps_duration_progress(bot_pair, tmp_path, monkeypatch):
+    """Play start probes duration and stamps nowPlaying timing for status polls.
+    RU: Старт play зондирует duration и штампует тайминг nowPlaying для опроса status.
+    """
+    bot, queue, _ = bot_pair
+    audio = tmp_path / "timed.wav"
+    audio.write_bytes(b"RIFF....WAVE")
+    queue.enqueue(
+        {
+            "id": "t-time",
+            "nickname": "Timed",
+            "filename": "timed.wav",
+            "path": str(audio),
+            "url": "/media/timed.wav",
+            "volume": 1.0,
+        }
+    )
+
+    voice = MagicMock()
+    voice.is_connected.return_value = True
+    voice.is_playing.return_value = False
+    voice.is_paused.return_value = False
+    bot._voice = voice
+    bot._stop_requested = False
+
+    monkeypatch.setattr("bot.probe_duration_seconds", lambda path: 75.0)
+    fixed_now = 1_700_000_000.0
+    monkeypatch.setattr("bot.time.time", lambda: fixed_now)
+    monkeypatch.setattr("queue_service.time.time", lambda: fixed_now)
+
+    async def _run():
+        """Pump one track with a mocked duration probe.
+        RU: Качает один трек с замоканным зондом duration.
+        """
+        bot._loop = asyncio.get_running_loop()
+        with patch("bot.discord.FFmpegPCMAudio", return_value=object()):
+            with patch("bot.discord.PCMVolumeTransformer", return_value=object()):
+                await bot._pump_queue()
+
+    asyncio.run(_run())
+    snap = queue.snapshot()
+    np = snap["nowPlaying"]
+    assert np["trackId"] == "t-time"
+    assert np["durationSec"] == 75.0
+    assert np["startedAt"] == fixed_now
+    assert np["elapsedSec"] == pytest.approx(0.0)
+    assert snap["progress"]["durationSec"] == 75.0
+    assert bot.status()["progress"]["elapsedSec"] == pytest.approx(0.0)
+
+
 def test_pump_queue_applies_saved_track_volume(bot_pair, tmp_path, wav_file_storage):
     """Discord play uses the library track volume via PCMVolumeTransformer.
     RU: Discord play берёт громкость трека из библиотеки через PCMVolumeTransformer.
