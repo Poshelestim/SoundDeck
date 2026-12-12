@@ -1,13 +1,15 @@
 # Build the uv Dockerfile and push to GitHub Container Registry.
 # Image: ghcr.io/poshelestim/sounddeck (GHCR requires lowercase).
+# Tags: :latest (main), :<run_number>, :sha-<short>, :main; git tag v* → :<tag> (e.g. :v1.2.0).
 name: Docker publish (GHCR)
 
 on:
   push:
     branches:
       - main
+    # Version releases: git tag vX.Y.Z → GHCR image tag vX.Y.Z (type=ref,event=tag).
     tags:
-      - "*"
+      - "v*"
 
 permissions:
   contents: read
