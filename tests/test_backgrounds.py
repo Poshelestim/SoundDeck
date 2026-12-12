@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 import app as app_module
 
 
@@ -170,8 +172,8 @@ def test_list_background_files_helper(tmp_path: Path):
 
 
 def test_index_includes_background_rotator(flask_client):
-    """Index HTML includes rotator markup, MIME map, and initBackgrounds hook.
-    RU: index HTML содержит разметку ротатора, MIME-карту и вызов initBackgrounds.
+    """Index HTML includes rotator markup, MIME map, settings-driven interval.
+    RU: index HTML содержит разметку ротатора, MIME-карту, интервал из settings.
     """
     res = flask_client.get("/")
     assert res.status_code == 200
@@ -184,3 +186,79 @@ def test_index_includes_background_rotator(flask_client):
     assert '".webp": "image/webp"' in html
     assert '".gif": "image/gif"' in html
     assert "isAllowedBackgroundUrl" in html
+    assert "bgRotateMs" in html
+    assert "restartBackgroundTimer" in html
+    assert 'id="bg-rotate-seconds"' in html
+    assert "backgroundRotateSeconds" in html
+
+
+def test_background_rotate_seconds_helper(sound_manager):
+    """background_rotate_seconds persists, clamps 5–600, rejects non-numbers.
+    RU: background_rotate_seconds сохраняется, clamp 5–600, отклоняет не-числа.
+    """
+    from sound_manager import (
+        DEFAULT_BACKGROUND_ROTATE_SECONDS,
+        SoundManager,
+        SoundManagerError,
+    )
+
+    assert sound_manager.get_background_rotate_seconds() == DEFAULT_BACKGROUND_ROTATE_SECONDS
+    assert sound_manager.set_background_rotate_seconds(30) == 30
+    assert sound_manager.get_background_rotate_seconds() == 30
+    assert SoundManager.clamp_background_rotate_seconds(1) == 5
+    assert SoundManager.clamp_background_rotate_seconds(999) == 600
+    assert SoundManager.clamp_background_rotate_seconds(45.4) == 45
+    snap = sound_manager.get_settings()
+    assert snap["backgroundRotateSeconds"] == 30
+    assert snap["defaults"]["backgroundRotateSeconds"] == DEFAULT_BACKGROUND_ROTATE_SECONDS
+    assert snap["defaults"]["minBackgroundRotateSeconds"] == 5
+    assert snap["defaults"]["maxBackgroundRotateSeconds"] == 600
+
+    with pytest.raises(SoundManagerError) as exc:
+        sound_manager.set_background_rotate_seconds("slow")
+    assert exc.value.status_code == 400
+
+
+def test_api_settings_background_rotate_seconds(flask_client):
+    """GET/PATCH /api/settings exposes backgroundRotateSeconds (snake_case alias too).
+    RU: GET/PATCH /api/settings отдаёт backgroundRotateSeconds (и snake_case алиас).
+    """
+    from sound_manager import DEFAULT_BACKGROUND_ROTATE_SECONDS
+
+    got = flask_client.get("/api/settings")
+    assert got.status_code == 200
+    body = got.get_json()
+    assert body["ok"] is True
+    assert body["settings"]["backgroundRotateSeconds"] == DEFAULT_BACKGROUND_ROTATE_SECONDS
+
+    patched = flask_client.patch(
+        "/api/settings",
+        json={"backgroundRotateSeconds": 120},
+    )
+    assert patched.status_code == 200
+    patched_body = patched.get_json()
+    assert patched_body["backgroundRotateSeconds"] == 120
+    assert patched_body["settings"]["backgroundRotateSeconds"] == 120
+
+    snake = flask_client.patch(
+        "/api/settings",
+        json={"background_rotate_seconds": 8},
+    )
+    assert snake.status_code == 200
+    assert snake.get_json()["settings"]["backgroundRotateSeconds"] == 8
+
+    clamped = flask_client.patch(
+        "/api/settings",
+        json={"backgroundRotateSeconds": 2},
+    )
+    assert clamped.status_code == 200
+    assert clamped.get_json()["settings"]["backgroundRotateSeconds"] == 5
+
+    # Empty body still 400; targetLufs alone still ok (rotate unchanged).
+    # RU: Пустое тело всё ещё 400; один targetLufs ок (rotate не трогаем).
+    missing = flask_client.patch("/api/settings", json={})
+    assert missing.status_code == 400
+
+    lufs_only = flask_client.patch("/api/settings", json={"targetLufs": -16})
+    assert lufs_only.status_code == 200
+    assert lufs_only.get_json()["settings"]["backgroundRotateSeconds"] == 5

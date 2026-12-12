@@ -471,6 +471,14 @@
               <button id="btn-recompute-volumes" class="primary" type="button">Пересчитать все</button>
             </div>
             <p class="hint" style="margin:6px 0 0;">Новые загрузки с авторегулировкой берут цель сразу. «Пересчитать все» заново меряет LUFS и обновляет volume у существующих треков (без перекодирования).</p>
+            <!-- Background rotate interval (persisted in SQLite settings).
+                 RU: Интервал смены фонов (хранится в SQLite settings). -->
+            <label for="bg-rotate-seconds" style="margin-top:12px;display:block;">Интервал смены фона (сек)</label>
+            <div class="row">
+              <input id="bg-rotate-seconds" type="number" step="1" min="5" max="600" value="45" style="width:7rem;flex:0 0 auto;">
+              <button id="btn-save-bg-rotate" class="ghost" type="button">Сохранить</button>
+            </div>
+            <p class="hint" style="margin:6px 0 0;">5–600 секунд. Таймер ротатора перезапускается сразу после сохранения.</p>
           </div>
         </section>
 
@@ -527,7 +535,9 @@
 
     // Rotating backgrounds: timer + optional advance on track change.
     // RU: Вращающиеся фоны: таймер + опционально смена при смене трека.
-    const BG_ROTATE_MS = 45000;
+    // Interval comes from /api/settings (default 45s); not a hardcoded constant.
+    // RU: Интервал из /api/settings (по умолчанию 45 с); не захардкоженная константа.
+    let bgRotateMs = 45000;
     // Allowed extensions → MIME (mirrors server BACKGROUND_MIME_TYPES).
     // RU: Разрешённые расширения → MIME (зеркало серверного BACKGROUND_MIME_TYPES).
     const BG_MIME_BY_EXT = {
@@ -842,10 +852,42 @@
     }
 
     /**
+     * Restart the rotation timer using the current bgRotateMs (from settings).
+     * RU: Перезапускает таймер ротации с текущим bgRotateMs (из settings).
+     * No-op when fewer than 2 backgrounds are loaded.
+     * RU: Ничего не делает, если загружено меньше 2 фонов.
+     */
+    function restartBackgroundTimer() {
+      if (bgTimer) {
+        clearInterval(bgTimer);
+        bgTimer = null;
+      }
+      if (bgUrls.length > 1) {
+        bgTimer = setInterval(advanceBackground, bgRotateMs);
+      }
+    }
+
+    /**
+     * Apply seconds from settings (clamped client-side 5–600) and optionally restart timer.
+     * RU: Применяет секунды из settings (clamp на клиенте 5–600) и опционально перезапускает таймер.
+     */
+    function applyBackgroundRotateSeconds(seconds, { restart = true } = {}) {
+      const n = Number(seconds);
+      if (!Number.isFinite(n)) return;
+      const clamped = Math.max(5, Math.min(600, Math.round(n)));
+      bgRotateMs = clamped * 1000;
+      const input = document.getElementById("bg-rotate-seconds");
+      if (input) input.value = String(clamped);
+      if (restart) restartBackgroundTimer();
+    }
+
+    /**
      * Load /api/backgrounds and start timer rotation. Empty → keep CSS gradient.
      * RU: Грузит /api/backgrounds и стартует таймер. Пусто → оставляем CSS-градиент.
      * Client keeps only URLs with allowed extensions (jpg/jpeg/png/webp/gif).
      * RU: Клиент оставляет только URL с разрешёнными расширениями (jpg/jpeg/png/webp/gif).
+     * Timer interval is bgRotateMs from /api/settings (not a hardcoded constant).
+     * RU: Интервал таймера — bgRotateMs из /api/settings (не захардкоженная константа).
      */
     async function initBackgrounds() {
       if (bgTimer) {
@@ -866,9 +908,7 @@
       }
       bgIndex = 0;
       showBackground(bgUrls[0]);
-      if (bgUrls.length > 1) {
-        bgTimer = setInterval(advanceBackground, BG_ROTATE_MS);
-      }
+      restartBackgroundTimer();
     }
 
     function renderQueue(data) {
@@ -1061,6 +1101,22 @@
       } catch (e) { toast(e.message, true); }
     };
 
+    // Save background rotation interval; restart timer immediately on success.
+    // RU: Сохраняет интервал смены фонов; сразу перезапускает таймер при успехе.
+    document.getElementById("btn-save-bg-rotate").onclick = async () => {
+      const input = document.getElementById("bg-rotate-seconds");
+      try {
+        const data = await api("/api/settings", {
+          method: "PATCH",
+          body: JSON.stringify({ backgroundRotateSeconds: Number(input.value) }),
+        });
+        const next =
+          data.settings?.backgroundRotateSeconds ?? data.backgroundRotateSeconds;
+        applyBackgroundRotateSeconds(next != null ? next : input.value, { restart: true });
+        toast(`Интервал фона: ${Math.round(bgRotateMs / 1000)} с`);
+      } catch (e) { toast(e.message, true); }
+    };
+
     /**
      * Batch: FFmpeg loudnorm on every file → rewrite track.volume toward target.
      * Confirm first; disable the button while the (possibly slow) scan runs.
@@ -1150,8 +1206,10 @@
     };
 
     /**
-     * Load global target LUFS + default auto-loudness checkbox from /api/settings.
-     * RU: Грузит глобальную цель LUFS и default checkbox авторегулировки из /api/settings.
+     * Load target LUFS, background rotate interval, and auto-loudness default from /api/settings.
+     * RU: Грузит цель LUFS, интервал смены фонов и default авторегулировки из /api/settings.
+     * Applies rotate seconds and restarts the timer when the value changes.
+     * RU: Применяет секунды ротации и перезапускает таймер при смене значения.
      */
     async function refreshSettings() {
       const data = await api("/api/settings");
@@ -1161,11 +1219,15 @@
       const autoDefault = data.settings?.defaults?.autoLoudnessOnUpload;
       const auto = document.getElementById("auto-loudness");
       if (auto && typeof autoDefault === "boolean") auto.checked = autoDefault;
+      const rotate = data.settings?.backgroundRotateSeconds;
+      if (rotate != null) applyBackgroundRotateSeconds(rotate, { restart: true });
     }
 
     async function boot() {
-      await initBackgrounds();
+      // Settings first so bgRotateMs is ready before the rotator starts.
+      // RU: Сначала settings, чтобы bgRotateMs был готов до старта ротатора.
       await refreshSettings();
+      await initBackgrounds();
       await refreshTracks();
       await refreshQueue();
       await refreshDiscord();
