@@ -52,6 +52,9 @@ class QueueService:
     def enqueue(self, track: dict[str, Any]) -> dict[str, Any]:
         """Append a library track as a queue item and notify listeners.
         RU: Добавляет трек библиотеки в очередь и уведомляет слушателей.
+
+        Copies track.volume into the queue item for Discord playback snapshots.
+        RU: Копирует track.volume в элемент очереди для снимков Discord playback.
         """
         # Snapshot volume so Discord play can apply gain without an extra DB hit;
         # PATCH volume also refreshes matching queue/nowPlaying snapshots.
@@ -129,6 +132,11 @@ class QueueService:
     def update_track_volume(self, track_id: str, volume: float) -> int:
         """Update volume snapshots for matching queue/nowPlaying items; return count.
         RU: Обновляет снимки volume у совпадающих элементов очереди/nowPlaying; возвращает число.
+
+        Called from PATCH /api/tracks when volume changes; does not alter playback mid-track.
+        Invalid values fall back to 1.0 so queue JSON stays numeric.
+        RU: Вызывается из PATCH /api/tracks при смене volume; mid-track playback не трогает.
+        Некорректные значения → 1.0, чтобы JSON очереди оставался числовым.
         """
         try:
             value = float(volume)

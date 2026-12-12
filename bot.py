@@ -787,6 +787,13 @@ class DiscordBotService:
         """Resolve clamped playback volume for a queue item (library first).
         RU: Определяет ограниченную громкость воспроизведения для элемента очереди
         (сначала библиотека).
+
+        Live library volume wins so a PATCH after enqueue still applies on play.
+        Queue snapshot is the fallback when the track row is already gone.
+        Gain is applied only at voice.play start (not mid-track).
+        RU: Живая громкость из библиотеки важнее — PATCH после enqueue учтётся на play.
+        Снимок очереди — запасной вариант, если строки трека уже нет.
+        Gain применяется только при старте voice.play (не mid-track).
         """
         raw: Any = None
         track_id = item.get("trackId")
@@ -795,12 +802,16 @@ class DiscordBotService:
             if track is not None:
                 raw = track.get("volume")
         if raw is None:
+            # Deleted library row / synthetic enqueue — use the queued snapshot.
+            # RU: Удалённая строка библиотеки / синтетический enqueue — снимок из очереди.
             raw = item.get("volume", DEFAULT_TRACK_VOLUME)
         try:
             value = float(raw)
         except (TypeError, ValueError):
             value = DEFAULT_TRACK_VOLUME
-        if value != value:  # NaN
+        # NaN → unity gain rather than crashing PCMVolumeTransformer.
+        # RU: NaN → единичный gain, чтобы не ронять PCMVolumeTransformer.
+        if value != value:
             value = DEFAULT_TRACK_VOLUME
         return max(MIN_TRACK_VOLUME, min(MAX_TRACK_VOLUME, value))
 

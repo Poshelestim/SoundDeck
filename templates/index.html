@@ -494,9 +494,13 @@
           </div>`;
         const volInput = li.querySelector('[data-act="volume"]');
         const volLabel = li.querySelector('[data-act="volume-label"]');
+        // Live label only — persist on change (not every input tick).
+        // RU: Подпись сразу; сохранение на change (не на каждый input).
         volInput.oninput = () => {
           volLabel.textContent = `${volInput.value}%`;
         };
+        // Persist linear volume 0–2; applies on next Discord/preview play, not mid-play.
+        // RU: Пишем линейный volume 0–2; действует на следующем Discord/preview play, не mid-play.
         volInput.onchange = async () => {
           const next = Number(volInput.value) / 100;
           try {
@@ -670,7 +674,10 @@
       })[ch]);
     }
 
-    /** Clamp API volume into the supported 0.0–2.0 range (default 1.0). */
+    /**
+     * Clamp API volume into the supported 0.0–2.0 range (default 1.0).
+     * RU: Ограничивает volume из API в 0.0–2.0 (по умолчанию 1.0).
+     */
     function clampVolume(raw) {
       const n = Number(raw);
       if (!Number.isFinite(n)) return 1;
@@ -717,6 +724,8 @@
       } catch (err) { toast(err.message, true); }
     });
 
+    // Save global loudness target; existing track.volume rows are not recomputed.
+    // RU: Сохраняет глобальную цель громкости; существующие track.volume не пересчитываются.
     document.getElementById("btn-save-target-lufs").onclick = async () => {
       const input = document.getElementById("target-lufs");
       try {
@@ -769,6 +778,10 @@
       } catch (e) { toast(e.message, true); }
     };
 
+    /**
+     * Load global target LUFS + default auto-loudness checkbox from /api/settings.
+     * RU: Грузит глобальную цель LUFS и default checkbox авторегулировки из /api/settings.
+     */
     async function refreshSettings() {
       const data = await api("/api/settings");
       const input = document.getElementById("target-lufs");

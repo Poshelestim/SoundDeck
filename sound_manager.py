@@ -97,6 +97,11 @@ class SoundManager:
     def _ensure_volume_column(self, conn: sqlite3.Connection) -> None:
         """ALTER TABLE ADD volume when upgrading a pre-volume SQLite schema.
         RU: ALTER TABLE ADD volume при апгрейде схемы SQLite без volume.
+
+        Idempotent: no-op when the column already exists (new installs / re-open).
+        Existing rows receive SQLite DEFAULT 1.0 (100% gain).
+        RU: Идемпотентно: no-op, если колонка уже есть (новые установки / повторный open).
+        Существующие строки получают SQLite DEFAULT 1.0 (100% gain).
         """
         cols = {
             str(row[1])
@@ -111,12 +116,17 @@ class SoundManager:
     def clamp_volume(raw: Any) -> float:
         """Parse and clamp track volume into [0.0, 2.0] (0–200%).
         RU: Парсит и ограничивает громкость трека в [0.0, 2.0] (0–200%).
+
+        Shared by update_volume, loudness.suggest_volume_for_file, and API PATCH.
+        RU: Общий хелпер для update_volume, loudness.suggest_volume_for_file и API PATCH.
         """
         try:
             value = float(raw)
         except (TypeError, ValueError) as exc:
             raise SoundManagerError("volume must be a number", 400) from exc
-        if value != value:  # NaN
+        # NaN is rejected (not clamped) so bad clients get a clear 400.
+        # RU: NaN отклоняем (не clamp), чтобы клиент получил понятный 400.
+        if value != value:
             raise SoundManagerError("volume must be a number", 400)
         return max(MIN_TRACK_VOLUME, min(MAX_TRACK_VOLUME, value))
 
@@ -170,6 +180,9 @@ class SoundManager:
     def get_setting(self, key: str, default: str | None = None) -> str | None:
         """Read a string setting from the settings table.
         RU: Читает строковую настройку из таблицы settings.
+
+        Low-level KV used by get_target_lufs; missing keys return default.
+        RU: Низкоуровневый KV для get_target_lufs; нет ключа → default.
         """
         with self._connect() as conn:
             row = conn.execute(
@@ -183,6 +196,9 @@ class SoundManager:
     def set_setting(self, key: str, value: str) -> None:
         """Upsert a string setting into the settings table.
         RU: Upsert строковой настройки в таблицу settings.
+
+        SQLite ON CONFLICT keeps a single row per key (e.g. target_lufs).
+        RU: SQLite ON CONFLICT держит одну строку на ключ (напр. target_lufs).
         """
         with self._connect() as conn:
             conn.execute(
@@ -197,6 +213,11 @@ class SoundManager:
     def get_target_lufs(self) -> float:
         """Return the global loudness target (LUFS); default −16.
         RU: Возвращает глобальную цель громкости (LUFS); по умолчанию −16.
+
+        Corrupt/missing settings rows fall back to DEFAULT_TARGET_LUFS.
+        Changing this value does not rewrite existing track.volume rows.
+        RU: Битые/пустые settings → DEFAULT_TARGET_LUFS.
+        Смена значения не переписывает существующие track.volume.
         """
         from loudness import DEFAULT_TARGET_LUFS, clamp_target_lufs
 
@@ -211,6 +232,9 @@ class SoundManager:
     def set_target_lufs(self, raw: Any) -> float:
         """Persist a clamped global loudness target (LUFS).
         RU: Сохраняет ограниченную глобальную цель громкости (LUFS).
+
+        New uploads with auto_loudness use this target; old tracks stay as-is.
+        RU: Новые загрузки с auto_loudness берут эту цель; старые треки не трогаем.
         """
         from loudness import clamp_target_lufs
 
@@ -224,6 +248,9 @@ class SoundManager:
     def get_settings(self) -> dict[str, Any]:
         """JSON-friendly app settings snapshot (target LUFS + defaults).
         RU: JSON-снимок настроек приложения (цель LUFS + значения по умолчанию).
+
+        Exposed as GET /api/settings for the upload checkbox + LUFS UI controls.
+        RU: Отдаётся как GET /api/settings для checkbox загрузки и UI цели LUFS.
         """
         from loudness import (
             DEFAULT_TARGET_LUFS,
@@ -373,6 +400,11 @@ class SoundManager:
     def update_volume(self, track_id: str, volume: Any) -> dict[str, Any]:
         """Set per-track playback volume (clamped 0.0–2.0).
         RU: Задаёт громкость трека (ограничение 0.0–2.0).
+
+        Used by the UI slider and by upload auto_loudness after measurement.
+        Does not change audio bytes on disk — gain is applied at play time.
+        RU: Используется слайдером UI и auto_loudness после измерения.
+        Байты файла не меняет — gain применяется при воспроизведении.
         """
         clamped = self.clamp_volume(volume)
         with self._connect() as conn:
