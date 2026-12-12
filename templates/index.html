@@ -479,6 +479,13 @@
               <button id="btn-save-bg-rotate" class="ghost" type="button">Сохранить</button>
             </div>
             <p class="hint" style="margin:6px 0 0;">5–600 секунд. Таймер ротатора перезапускается сразу после сохранения.</p>
+            <!-- Auto-fill empty queue when playback would stall (SOU-32).
+                 RU: Автозаполнение пустой очереди, когда воспроизведение иначе остановится (SOU-32). -->
+            <label class="row" style="margin-top:12px;align-items:center;gap:8px;cursor:pointer;">
+              <input id="auto-fill-queue" type="checkbox">
+              <span>Автозаполнение очереди</span>
+            </label>
+            <p class="hint" style="margin:6px 0 0;">Когда очередь пуста и трек закончился — случайные треки из библиотеки до лимита (15). Учитывает выбранные теги фильтра.</p>
           </div>
         </section>
 
@@ -662,6 +669,9 @@
           const idx = selectedFilterTags.findIndex(t => t.toLowerCase() === fold);
           if (idx >= 0) selectedFilterTags.splice(idx, 1);
           else selectedFilterTags.push(tag);
+          // Keep server auto-fill tag filter in sync with chips when auto-fill is on.
+          // RU: Держим серверный фильтр тегов auto-fill в синхроне с чипами, если вкл.
+          syncAutoFillTagsFromFilter().catch(() => {});
           refreshTracks().catch(e => toast(e.message, true));
         };
         tagFilterChips.appendChild(btn);
@@ -1050,6 +1060,7 @@
     });
     btnClearTagFilter.addEventListener("click", () => {
       selectedFilterTags = [];
+      syncAutoFillTagsFromFilter().catch(() => {});
       refreshTracks().catch(e => toast(e.message, true));
     });
 
@@ -1117,6 +1128,30 @@
         applyBackgroundRotateSeconds(next != null ? next : input.value, { restart: true });
         toast(`Интервал фона: ${Math.round(bgRotateMs / 1000)} с`);
       } catch (e) { toast(e.message, true); }
+    };
+
+    // Toggle empty-queue auto-fill; snapshot current tag filter when enabling.
+    // RU: Переключатель автозаполнения пустой очереди; при включении снимок фильтра тегов.
+    document.getElementById("auto-fill-queue").onchange = async (e) => {
+      const enabled = !!e.target.checked;
+      try {
+        const body = {
+          autoFillQueue: enabled,
+          // Always send current chips so enabling/disabling keeps tags aligned.
+          // RU: Всегда шлём текущие чипы, чтобы вкл/выкл держал теги согласованными.
+          autoFillTags: selectedFilterTags.slice(),
+        };
+        const data = await api("/api/settings", {
+          method: "PATCH",
+          body: JSON.stringify(body),
+        });
+        const next = data.settings?.autoFillQueue ?? data.autoFillQueue;
+        e.target.checked = !!next;
+        toast(next ? "Автозаполнение очереди: вкл" : "Автозаполнение очереди: выкл");
+      } catch (err) {
+        e.target.checked = !enabled;
+        toast(err.message, true);
+      }
     };
 
     /**
@@ -1210,8 +1245,27 @@
     };
 
     /**
-     * Load target LUFS, background rotate interval, and auto-loudness default from /api/settings.
-     * RU: Грузит цель LUFS, интервал смены фонов и default авторегулировки из /api/settings.
+     * Persist auto-fill tags from the current library filter chips (SOU-32).
+     * RU: Сохраняет теги автозаполнения из текущих чипов фильтра библиотеки (SOU-32).
+     * Fire-and-forget; failures toast so the operator knows sync failed.
+     * RU: Без блокировки UI; ошибка — toast, чтобы было видно сбой синхронизации.
+     */
+    async function syncAutoFillTagsFromFilter() {
+      const toggle = document.getElementById("auto-fill-queue");
+      if (!toggle || !toggle.checked) return;
+      try {
+        await api("/api/settings", {
+          method: "PATCH",
+          body: JSON.stringify({ autoFillTags: selectedFilterTags.slice() }),
+        });
+      } catch (e) {
+        toast(e.message, true);
+      }
+    }
+
+    /**
+     * Load LUFS, background rotate, auto-fill, and auto-loudness default from /api/settings.
+     * RU: Грузит LUFS, интервал фонов, автозаполнение и default авторегулировки из /api/settings.
      * Applies rotate seconds and restarts the timer when the value changes.
      * RU: Применяет секунды ротации и перезапускает таймер при смене значения.
      */
@@ -1225,6 +1279,10 @@
       if (auto && typeof autoDefault === "boolean") auto.checked = autoDefault;
       const rotate = data.settings?.backgroundRotateSeconds;
       if (rotate != null) applyBackgroundRotateSeconds(rotate, { restart: true });
+      const fillToggle = document.getElementById("auto-fill-queue");
+      if (fillToggle && typeof data.settings?.autoFillQueue === "boolean") {
+        fillToggle.checked = data.settings.autoFillQueue;
+      }
     }
 
     async function boot() {

@@ -256,29 +256,36 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.get("/api/settings")
     def api_get_settings():
-        """Return global app settings (LUFS target + background rotate interval).
-        RU: Возвращает глобальные настройки (цель LUFS + интервал смены фонов).
+        """Return global app settings (LUFS, background rotate, auto-fill).
+        RU: Возвращает глобальные настройки (LUFS, смена фонов, автозаполнение).
         """
         return jsonify({"ok": True, "settings": sounds.get_settings()})
 
     @flask_app.patch("/api/settings")
     def api_patch_settings():
-        """Update global settings: targetLufs and/or backgroundRotateSeconds.
-        RU: Обновляет глобальные настройки: targetLufs и/или backgroundRotateSeconds.
+        """Update settings: LUFS, background rotate, and/or auto-fill queue.
+        RU: Обновляет настройки: LUFS, смену фонов и/или автозаполнение очереди.
 
         Changing the LUFS target alone does not recompute existing track volumes —
         use POST /api/settings/recompute-volumes for that.
+        Auto-fill (``autoFillQueue`` / ``autoFillTags``) controls stall-time refill
+        of an empty pending queue up to the queue max (see SOU-32).
         RU: Смена цели LUFS сама по себе не пересчитывает volume существующих треков —
         для этого POST /api/settings/recompute-volumes.
+        Автозаполнение (``autoFillQueue`` / ``autoFillTags``) управляет дозаполнением
+        пустой pending-очереди при простое до лимита очереди (SOU-32).
         """
         data = request.get_json(silent=True) or {}
         has_lufs = "targetLufs" in data or "target_lufs" in data
         has_rotate = (
             "backgroundRotateSeconds" in data or "background_rotate_seconds" in data
         )
-        if not has_lufs and not has_rotate:
+        has_auto_fill = "autoFillQueue" in data or "auto_fill_queue" in data
+        has_auto_tags = "autoFillTags" in data or "auto_fill_tags" in data
+        if not has_lufs and not has_rotate and not has_auto_fill and not has_auto_tags:
             return _error(
-                "targetLufs or backgroundRotateSeconds is required",
+                "targetLufs, backgroundRotateSeconds, autoFillQueue, "
+                "or autoFillTags is required",
             )
         payload: dict = {"ok": True, "settings": None}
         if has_lufs:
@@ -292,6 +299,12 @@ def _register_routes(flask_app: Flask) -> None:
             payload["backgroundRotateSeconds"] = sounds.set_background_rotate_seconds(
                 raw_rotate
             )
+        if has_auto_fill:
+            raw_fill = data.get("autoFillQueue", data.get("auto_fill_queue"))
+            payload["autoFillQueue"] = sounds.set_auto_fill_queue(raw_fill)
+        if has_auto_tags:
+            raw_tags = data.get("autoFillTags", data.get("auto_fill_tags"))
+            payload["autoFillTags"] = sounds.set_auto_fill_tags(raw_tags)
         payload["settings"] = sounds.get_settings()
         return jsonify(payload)
 

@@ -21,11 +21,18 @@ MAX_TRACK_VOLUME = 2.0
 # RU: Ключи настроек в том же файле SQLite, что и tracks.
 SETTING_TARGET_LUFS = "target_lufs"
 SETTING_BACKGROUND_ROTATE_SECONDS = "background_rotate_seconds"
+# Auto-fill empty pending queue after stall (SOU-32); off by default.
+# RU: Автозаполнение пустой pending-очереди при простое (SOU-32); по умолчанию выкл.
+SETTING_AUTO_FILL_QUEUE = "auto_fill_queue"
+SETTING_AUTO_FILL_TAGS = "auto_fill_tags"
 # Default / clamp for UI background rotation interval (seconds).
 # RU: Значение по умолчанию / clamp интервала смены фонов UI (секунды).
 DEFAULT_BACKGROUND_ROTATE_SECONDS = 45
 MIN_BACKGROUND_ROTATE_SECONDS = 5
 MAX_BACKGROUND_ROTATE_SECONDS = 600
+# Auto-fill defaults: disabled; empty tags = full library (same as random enqueue).
+# RU: Дефолты автозаполнения: выкл; пустые теги = вся библиотека (как random enqueue).
+DEFAULT_AUTO_FILL_QUEUE = False
 
 
 class SoundManagerError(Exception):
@@ -468,12 +475,113 @@ class SoundManager:
             "total": len(updated) + len(failed) + unchanged,
         }
 
-    def get_settings(self) -> dict[str, Any]:
-        """JSON-friendly app settings snapshot (LUFS + background rotate + defaults).
-        RU: JSON-снимок настроек (LUFS + интервал фонов + значения по умолчанию).
+    def get_auto_fill_queue(self) -> bool:
+        """Return whether empty-queue auto-fill is enabled (default False).
+        RU: Включено ли автозаполнение пустой очереди (по умолчанию False).
 
-        Exposed as GET /api/settings for upload checkbox, LUFS, and rotator UI.
-        RU: Отдаётся как GET /api/settings для checkbox загрузки, LUFS и UI ротатора.
+        Corrupt/missing settings rows fall back to DEFAULT_AUTO_FILL_QUEUE.
+        RU: Битые/пустые settings → DEFAULT_AUTO_FILL_QUEUE.
+        """
+        raw = self.get_setting(SETTING_AUTO_FILL_QUEUE)
+        if raw is None or str(raw).strip() == "":
+            return DEFAULT_AUTO_FILL_QUEUE
+        return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+    def set_auto_fill_queue(self, raw: Any) -> bool:
+        """Persist the auto-fill empty-queue toggle.
+        RU: Сохраняет переключатель автозаполнения пустой очереди.
+
+        Accepts bool or common truthy/falsey strings (1/true/yes/on vs 0/false/no/off).
+        RU: Принимает bool или обычные truthy/falsey строки.
+        """
+        if isinstance(raw, bool):
+            value = raw
+        elif raw is None:
+            value = DEFAULT_AUTO_FILL_QUEUE
+        else:
+            text = str(raw).strip().lower()
+            if text in {"1", "true", "yes", "on"}:
+                value = True
+            elif text in {"0", "false", "no", "off", ""}:
+                value = False
+            else:
+                raise SoundManagerError(
+                    "autoFillQueue must be a boolean",
+                    400,
+                )
+        self.set_setting(SETTING_AUTO_FILL_QUEUE, "1" if value else "0")
+        return value
+
+    def get_auto_fill_tags(self) -> list[str]:
+        """Return OR-filter tags used when auto-filling (empty = full library).
+        RU: Теги OR-фильтра для автозаполнения (пустой список = вся библиотека).
+
+        Stored as JSON array in settings; corrupt rows → [].
+        Same semantics as POST /api/queue/random ``tags``.
+        RU: Хранится как JSON-массив в settings; битые строки → [].
+        Та же семантика, что ``tags`` у POST /api/queue/random.
+        """
+        raw = self.get_setting(SETTING_AUTO_FILL_TAGS)
+        if raw is None or str(raw).strip() == "":
+            return []
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return []
+        if not isinstance(parsed, list):
+            return []
+        # Normalize like track tags: strip, drop empties, de-dupe casefold.
+        # RU: Нормализуем как теги треков: strip, без пустых, дедуп без учёта регистра.
+        seen: set[str] = set()
+        tags: list[str] = []
+        for item in parsed:
+            tag = str(item or "").strip()
+            if not tag:
+                continue
+            fold = tag.casefold()
+            if fold in seen:
+                continue
+            seen.add(fold)
+            tags.append(tag)
+        return tags
+
+    def set_auto_fill_tags(self, raw: Any) -> list[str]:
+        """Persist auto-fill OR-filter tags (list or comma-separated string).
+        RU: Сохраняет теги OR-фильтра автозаполнения (список или строка через запятую).
+
+        Empty list clears the filter (auto-fill uses the full library).
+        RU: Пустой список сбрасывает фильтр (автозаполнение по всей библиотеке).
+        """
+        if raw is None:
+            tags: list[str] = []
+        elif isinstance(raw, str):
+            tags = [part.strip() for part in raw.split(",") if part.strip()]
+        elif isinstance(raw, list):
+            tags = [str(part).strip() for part in raw if str(part).strip()]
+        else:
+            raise SoundManagerError(
+                "autoFillTags must be a list or comma-separated string",
+                400,
+            )
+        # De-dupe case-insensitively, preserve order.
+        # RU: Убираем дубли без учёта регистра, сохраняя порядок.
+        seen: set[str] = set()
+        unique: list[str] = []
+        for tag in tags:
+            fold = tag.casefold()
+            if fold in seen:
+                continue
+            seen.add(fold)
+            unique.append(tag)
+        self.set_setting(SETTING_AUTO_FILL_TAGS, json.dumps(unique, ensure_ascii=False))
+        return unique
+
+    def get_settings(self) -> dict[str, Any]:
+        """JSON-friendly app settings snapshot (LUFS + rotate + auto-fill + defaults).
+        RU: JSON-снимок настроек (LUFS + ротация + автозаполнение + defaults).
+
+        Exposed as GET /api/settings for upload checkbox, LUFS, rotator, and auto-fill UI.
+        RU: Отдаётся как GET /api/settings для checkbox загрузки, LUFS, ротатора и auto-fill UI.
         """
         from loudness import (
             DEFAULT_TARGET_LUFS,
@@ -484,6 +592,8 @@ class SoundManager:
         return {
             "targetLufs": self.get_target_lufs(),
             "backgroundRotateSeconds": self.get_background_rotate_seconds(),
+            "autoFillQueue": self.get_auto_fill_queue(),
+            "autoFillTags": self.get_auto_fill_tags(),
             "defaults": {
                 "targetLufs": DEFAULT_TARGET_LUFS,
                 "minTargetLufs": MIN_TARGET_LUFS,
@@ -494,6 +604,7 @@ class SoundManager:
                 # Upload checkbox defaults ON — most meme/sfx packs vary wildly.
                 # RU: Чекбокс загрузки по умолчанию ВКЛ — громкость мемов/sfx сильно гуляет.
                 "autoLoudnessOnUpload": True,
+                "autoFillQueue": DEFAULT_AUTO_FILL_QUEUE,
             },
         }
 

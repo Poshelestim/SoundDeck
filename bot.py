@@ -15,6 +15,7 @@ from typing import Any
 import discord
 
 from media_duration import probe_duration_seconds
+from queue_autofill import try_autofill_empty_queue
 from queue_service import QueueService
 from sound_manager import (
     DEFAULT_TRACK_VOLUME,
@@ -741,6 +742,23 @@ class DiscordBotService:
                 return
             if self._voice.is_playing() or self._voice.is_paused():
                 return
+
+            # Stall prevention (SOU-32): when pending is empty and we would idle,
+            # optionally auto-fill from the library (settings toggle + tag filter).
+            # Runs only here — not while a track is still playing with empty pending.
+            # Hold _pump_scheduled so enqueue_many's notify cannot spawn a sibling
+            # pump that races this one (double-fill / double-play).
+            # RU: Анти-простой (SOU-32): если pending пуст и мы бы встали,
+            # опционально автозаполнить из библиотеки (toggle + фильтр тегов).
+            # Только здесь — не пока трек ещё играет при пустом pending.
+            # Держим _pump_scheduled, чтобы notify от enqueue_many не породил
+            # соседний pump (двойное заполнение / double-play).
+            if not self.queue.has_pending():
+                self._pump_scheduled = True
+                try:
+                    try_autofill_empty_queue(self.queue, self.sounds)
+                finally:
+                    self._pump_scheduled = False
 
             item = self.queue.pop_next()
             if item is None:
