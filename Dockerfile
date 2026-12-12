@@ -1,33 +1,42 @@
-# SoundDeck — multi-stage image with astral uv + FFmpeg (Python 3.12).
+# syntax=docker/dockerfile:1
+# SoundDeck — multi-stage image: uv + CPython 3.14 on alpine/musl, FFmpeg + opus at runtime.
+# RU: Multi-stage образ: uv + CPython 3.14 на alpine/musl, FFmpeg + opus в runtime.
 # Build: docker build -t sounddeck .
-# Prefer directory volume (SOU-47 local + Compose align):
+#
+# Deploy convention: the container runs with an explicit user (compose `user:` /
+# docker run --user) and data mounts with the right permissions; the image is
+# uid-agnostic on purpose. The entrypoint fails early + clearly otherwise.
+# RU: Деплой-конвенция: контейнер стартует под явным юзером (compose `user:` /
+# docker run --user), data-монтирования с правильными правами; образ uid-агностичен.
+# Иначе entrypoint падает рано и с внятной ошибкой.
+#
+# Prefer a directory volume (same layout as Compose):
 #   mkdir -p data && docker run --rm -p 5000:5000 --env-file .env \
 #     -e SOUNDDECK_UPLOAD_DIR=/data/uploads \
 #     -e SOUNDDECK_BACKGROUNDS_DIR=/data/backgrounds \
 #     -e SOUNDDECK_DB_PATH=/data/sounddeck.db \
 #     -v "$PWD/data:/data" sounddeck
-# Or mount onto image defaults: -v "$PWD/data:/app/data"
 # Host file mounts: touch the db on the host first (missing file → Docker
 # creates a directory and SQLite fails). Prefer a data directory volume.
 
-FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS builder
+FROM ghcr.io/astral-sh/uv:python3.14-alpine AS builder
 
 WORKDIR /app
 
-ENV UV_COMPILE_BYTECODE=1 \
-    UV_LINK_MODE=copy \
+ENV UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never
 
-COPY requirements.txt ./
-RUN uv venv /app/.venv \
-    && uv pip install --python /app/.venv/bin/python -r requirements.txt
+# Dependencies only, lockfile-driven; separate layer so source edits do not
+# invalidate the dependency cache. Bytecode compilation intentionally skipped
+# to keep the image small (startup cost is irrelevant for this app).
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev
 
-FROM python:3.12-slim-bookworm AS runtime
+FROM python:3.14-alpine AS runtime
 
-# FFmpeg for discord.FFmpegPCMAudio; libopus for Discord voice on Linux.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg libopus0 \
-    && rm -rf /var/lib/apt/lists/*
+# FFmpeg for discord.FFmpegPCMAudio; libopus for Discord voice on musl;
+# libsodium for PyNaCl; ca-certificates for the Discord gateway TLS.
+RUN apk add --no-cache ffmpeg opus libsodium ca-certificates
 
 WORKDIR /app
 
@@ -36,8 +45,6 @@ COPY . .
 
 # Default data dirs in the image (volume mounts overlay these at runtime).
 # Entrypoint also mkdir -p so empty named volumes get parents for the DB file.
-# RU: Каталоги данных в образе (volume перекрывает их в runtime).
-# Entrypoint тоже mkdir -p, чтобы пустые named volumes получили parent для БД.
 RUN mkdir -p /app/data/uploads /app/data/backgrounds \
     && chmod +x /app/docker-entrypoint.sh
 
