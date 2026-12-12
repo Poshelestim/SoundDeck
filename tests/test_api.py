@@ -293,10 +293,14 @@ def test_upload_duplicate_content_returns_json_409(flask_client):
 def test_index_duplicate_upload_ui_contract(flask_client):
     """Index HTML wires upload errors (incl. duplicate RU) into the error toast.
     RU: HTML главной показывает ошибки загрузки (вкл. RU дубля) в error-тосте.
+
+    Create uses XHR uploadTrackWithProgress → POST /api/tracks (not fetch api()).
+    RU: Создание идёт через XHR uploadTrackWithProgress → POST /api/tracks (не fetch api()).
     """
     html = flask_client.get("/").data.decode("utf-8")
     assert 'id="upload-form"' in html
-    assert 'api("/api/tracks"' in html
+    assert "function uploadTrackWithProgress" in html
+    assert 'xhr.open("POST", "/api/tracks")' in html
     assert "toast(err.message, true)" in html
     assert "duplicate" in html.lower() or "дубл" in html.lower()
 
