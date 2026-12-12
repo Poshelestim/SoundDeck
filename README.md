@@ -400,7 +400,7 @@ Operator-facing caps enforced in code (not every constant — the ones that chan
 | Limit / Лимит | Default | Notes |
 |---------------|---------|--------|
 | Max upload / request body | **unlimited** (`-1`) | `SOUNDDECK_MAX_UPLOAD_BYTES` (bytes; default `-1`). Sets Flask `MAX_CONTENT_LENGTH` + SoundManager check. Positive = byte cap (e.g. `52428800` = 50 MiB). Empty/invalid/`0`/other negatives → default unlimited. |
-| Audio formats | `.mp3` `.wav` `.flac` `.m4a` | Allow-list only (`ALLOWED_EXTENSIONS`) |
+| Audio formats | `.mp3` `.wav` `.flac` `.m4a` `.ogg` `.opus` | Allow-list only (`ALLOWED_EXTENSIONS`) |
 | Free disk before upload | **≥ 1 GiB** free on uploads volume | POST `/api/tracks` → `507` `insufficient_disk` |
 | Duplicate audio | SHA-256 `content_hash` | Same bytes → `409` `duplicate_track` (no second copy) |
 | Pending queue | **15** | Now-playing excluded; full → `409` `queue_full` |

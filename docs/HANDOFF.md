@@ -88,7 +88,7 @@ Store (не в git): plan, preferences, test inventory, handoff source in Cursor
 - **Hard limits docs + upload env (SOU-53):** README table; `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited; positive = byte cap) for Flask + SoundManager; symbol reference [`docs/CONSTANTS.md`](CONSTANTS.md).
 - **Local Discord setup (SOU-2):** Developer Portal bot created; token in local `.env` (not committed); FFmpeg installed; bot online.
 
-**Hard limits (see README):** upload default **unlimited** (`-1`; optional positive cap e.g. 50 MiB); formats `.mp3/.wav/.flac/.m4a`; disk guard **1 GiB** free; queue pending **15**; volume **0–200%**; LUFS default **−16** (−50…0); duplicate SHA-256; auto-fill **off**. Constants detail: [`docs/CONSTANTS.md`](CONSTANTS.md).
+**Hard limits (see README):** upload default **unlimited** (`-1`; optional positive cap e.g. 50 MiB); formats `.mp3/.wav/.flac/.m4a/.ogg/.opus`; disk guard **1 GiB** free; queue pending **15**; volume **0–200%**; LUFS default **−16** (−50…0); duplicate SHA-256; auto-fill **off**. Constants detail: [`docs/CONSTANTS.md`](CONSTANTS.md).
 
 **REST API:** [`docs/API.md`](API.md) — tracks pagination (`page`/`limit`), `GET /api/tracks/suggest-tags`, `GET /api/disk`, `POST /api/system/restart`, `POST /api/discord/self-deaf`, upload duplicate/limits, global `autoLoudness`, multi-select `POST /api/queue/batch` + `POST /api/tracks/bulk-tags`.
 

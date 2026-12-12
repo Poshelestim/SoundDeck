@@ -239,7 +239,7 @@ Prefer `python scripts/run_watchdog.py` or Compose (`SOUNDDECK_WATCHDOG=1` + `re
 | Limit | Default | Control |
 |-------|---------|---------|
 | Max upload / request body | **unlimited** (`-1`) | Env `SOUNDDECK_MAX_UPLOAD_BYTES` (bytes). Positive = cap (e.g. `52428800` = 50 MiB). Sets Flask `MAX_CONTENT_LENGTH` + SoundManager check. Empty / invalid / `0` / other negatives → unlimited |
-| Formats | `.mp3` `.wav` `.flac` `.m4a` | `ALLOWED_EXTENSIONS` |
+| Formats | `.mp3` `.wav` `.flac` `.m4a` `.ogg` `.opus` | `ALLOWED_EXTENSIONS` |
 | Free disk before upload | ≥ **1 GiB** | Fixed `MIN_UPLOAD_FREE_BYTES` → `507` `insufficient_disk` |
 | Duplicate audio | SHA-256 | `409` `duplicate_track` |
 | Pending queue | **15** | `409` `queue_full` |

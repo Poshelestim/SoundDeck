@@ -266,13 +266,35 @@ def test_delete_missing(sound_manager):
     assert exc.value.status_code == 404
 
 
-def test_reject_unsupported_extension(sound_manager, wav_file_storage):
-    """Unsupported file extensions are rejected.
-    RU: Неподдерживаемые расширения файлов отклоняются.
+def test_allowed_extensions_include_ogg_opus():
+    """ALLOWED_EXTENSIONS covers classic + Ogg/Opus containers.
+    RU: ALLOWED_EXTENSIONS включает классические контейнеры и Ogg/Opus.
+    """
+    from sound_manager import ALLOWED_EXTENSIONS
+
+    assert ALLOWED_EXTENSIONS == {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus"}
+
+
+@pytest.mark.parametrize("filename", ["clip.ogg", "clip.opus", "CLIP.OGG", "Clip.OPUS"])
+def test_accept_ogg_and_opus_extensions(sound_manager, wav_file_storage, filename):
+    """``.ogg`` / ``.opus`` (any case) pass the upload extension allow-list.
+    RU: ``.ogg`` / ``.opus`` (любой регистр) проходят allow-list расширений.
+    """
+    track = sound_manager.add_track(wav_file_storage(filename), nickname="OggOpus")
+    assert track["originalName"] == filename
+    assert Path(track["filename"]).suffix.lower() in {".ogg", ".opus"}
+    assert Path(track["path"]).exists()
+
+
+@pytest.mark.parametrize("filename", ["notes.txt", "clip.aac", "song.wma", "video.mp4"])
+def test_reject_unsupported_extension(sound_manager, wav_file_storage, filename):
+    """Still-disallowed extensions are rejected with 400.
+    RU: По-прежнему запрещённые расширения отклоняются с 400.
     """
     with pytest.raises(SoundManagerError) as exc:
-        sound_manager.add_track(wav_file_storage("notes.txt"))
+        sound_manager.add_track(wav_file_storage(filename))
     assert exc.value.status_code == 400
+    assert "Unsupported format" in exc.value.message
 
 
 def test_resolve_max_upload_bytes_default_and_env(monkeypatch):

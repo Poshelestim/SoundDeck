@@ -306,6 +306,40 @@ def test_index_duplicate_upload_ui_contract(flask_client):
     assert "duplicate" in html.lower() or "дубл" in html.lower()
 
 
+@pytest.mark.parametrize("filename", ["tone.ogg", "tone.opus"])
+def test_upload_accepts_ogg_and_opus(flask_client, filename):
+    """POST /api/tracks accepts ``.ogg`` / ``.opus`` filenames on the allow-list.
+    RU: POST /api/tracks принимает ``.ogg`` / ``.opus`` из allow-list.
+    """
+    res = _upload(flask_client, filename=filename, nickname="OggOpus")
+    assert res.status_code == 201
+    track = res.get_json()["track"]
+    assert track["originalName"] == filename
+    assert Path(track["filename"]).suffix.lower() in {".ogg", ".opus"}
+
+
+@pytest.mark.parametrize("filename", ["notes.txt", "clip.aac", "song.wma"])
+def test_upload_rejects_disallowed_extension(flask_client, filename):
+    """POST /api/tracks still rejects non-allow-listed extensions with 400.
+    RU: POST /api/tracks по-прежнему отклоняет расширения вне allow-list с 400.
+    """
+    res = _upload(flask_client, filename=filename, nickname="Nope")
+    assert res.status_code == 400
+    body = res.get_json()
+    assert body["ok"] is False
+    assert "Unsupported format" in body["error"]
+    assert flask_client.get("/api/tracks").get_json()["tracks"] == []
+
+
+def test_index_upload_accept_lists_ogg_opus(flask_client):
+    """Upload file input advertises ``.ogg`` / ``.opus`` in label + accept=.
+    RU: Поле загрузки рекламирует ``.ogg`` / ``.opus`` в label и accept=.
+    """
+    html = flask_client.get("/").data.decode("utf-8")
+    assert 'accept=".mp3,.wav,.flac,.m4a,.ogg,.opus,audio/*"' in html
+    assert ".ogg" in html and ".opus" in html
+
+
 def test_upload_and_update_tags(flask_client):
     """Upload with comma tags and PATCH normalized tag lists.
     RU: Загрузка с тегами через запятую и PATCH нормализованных списков тегов.

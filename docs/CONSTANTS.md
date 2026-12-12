@@ -54,7 +54,7 @@ SOUNDDECK_MAX_UPLOAD_BYTES=-1         # explicit unlimited (same as unset)
 | | |
 |--|--|
 | **Kind** | Module constant (frozenset-like `set`) |
-| **Default** | `{".mp3", ".wav", ".flac", ".m4a"}` |
+| **Default** | `{".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus"}` |
 | **Defined** | `sound_manager.py` |
 | **Override** | None at runtime — change code / rebuild |
 
@@ -72,4 +72,4 @@ SOUNDDECK_MAX_UPLOAD_BYTES=-1         # explicit unlimited (same as unset)
 |--------------|---------|-------|------------------|--------------|
 | `SOUNDDECK_MAX_UPLOAD_BYTES` | `-1` unlimited | `sound_manager.py` + `app.py` | Env | **413** (Flask) / **400** (SoundManager) |
 | `MIN_UPLOAD_FREE_BYTES` | 1 GiB | `app.py` | — | **507** `insufficient_disk` |
-| `ALLOWED_EXTENSIONS` | `.mp3` `.wav` `.flac` `.m4a` | `sound_manager.py` | — | **400** |
+| `ALLOWED_EXTENSIONS` | `.mp3` `.wav` `.flac` `.m4a` `.ogg` `.opus` | `sound_manager.py` | — | **400** |

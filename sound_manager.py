@@ -20,7 +20,7 @@ logger = logging.getLogger("sounddeck.sounds")
 # RU: Режет имя файла/никнейм (и многословные теги) на буквенно-цифровые токены для suggest-tags.
 _TAG_TOKEN_RE = re.compile(r"[0-9A-Za-zА-Яа-яЁё]+", re.UNICODE)
 
-ALLOWED_EXTENSIONS = {".mp3", ".wav", ".flac", ".m4a"}
+ALLOWED_EXTENSIONS = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus"}
 # Sentinel / default: -1 → no size cap (Flask MAX_CONTENT_LENGTH=None).
 # Set SOUNDDECK_MAX_UPLOAD_BYTES to a positive byte count to enforce a cap (e.g. 50 MiB).
 # RU: Сентинел / default: -1 → без лимита (Flask MAX_CONTENT_LENGTH=None).
@@ -201,13 +201,15 @@ class SoundManager:
         """Delete ``upload_dir`` audio files that have no ``tracks.filename`` row.
         RU: Удаляет аудиофайлы в ``upload_dir``, для которых нет строки ``tracks.filename``.
 
-        Only considers ``ALLOWED_EXTENSIONS`` (``.mp3`` / ``.wav`` / ``.flac`` / ``.m4a``);
-        directories, non-audio junk (e.g. ``.gitkeep``, ``README``), and files still
-        referenced by SQLite are left alone. Safe to call repeatedly (idempotent).
-        Typical cause: ``os._exit`` during ``add_track`` after ``save`` but before
-        the INSERT commits — restart then opens SoundManager and scrubs the orphan.
-        Returns the list of deleted basenames (empty when nothing to do).
-        RU: Только ``ALLOWED_EXTENSIONS`` (``.mp3`` / ``.wav`` / ``.flac`` / ``.m4a``);
+        Only considers ``ALLOWED_EXTENSIONS`` (``.mp3`` / ``.wav`` / ``.flac`` /
+        ``.m4a`` / ``.ogg`` / ``.opus``); directories, non-audio junk (e.g. ``.gitkeep``,
+        ``README``), and files still referenced by SQLite are left alone. Safe to
+        call repeatedly (idempotent). Typical cause: ``os._exit`` during
+        ``add_track`` after ``save`` but before the INSERT commits — restart then
+        opens SoundManager and scrubs the orphan. Returns the list of deleted
+        basenames (empty when nothing to do).
+        RU: Только ``ALLOWED_EXTENSIONS`` (``.mp3`` / ``.wav`` / ``.flac`` /
+        ``.m4a`` / ``.ogg`` / ``.opus``);
         каталоги, не-аудио (напр. ``.gitkeep``, ``README``) и файлы со строкой в
         SQLite не трогаем. Можно вызывать повторно (идемпотентно). Типичная причина:
         ``os._exit`` во время ``add_track`` после ``save``, но до commit INSERT —
