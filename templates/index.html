@@ -120,6 +120,18 @@
     .disk-free.warn { color: var(--accent); }
     .disk-free.err { color: #ffb4b4; }
 
+    /* Discreet build/version line (SOU-68); not a card.
+       RU: Неброская строка сборки/версии (SOU-68); не карточка. */
+    .build-version {
+      margin: 14px 0 0;
+      text-align: right;
+      font-size: 0.75rem;
+      color: var(--muted);
+      opacity: 0.75;
+      letter-spacing: 0.02em;
+      font-variant-numeric: tabular-nums;
+    }
+
     .grid {
       display: grid;
       grid-template-columns: 1.2fr 0.8fr;
@@ -721,6 +733,11 @@
             </div>
             <p class="hint" style="margin:6px 0 0;">Перезапускает Flask и Discord-бот (один процесс). Очередь и «сейчас играет» в памяти очистятся. Нужен запуск через <code>scripts/run_watchdog.py</code> или Docker Compose.</p>
           </div>
+          <!-- Build/version for operators (SOU-68); filled from template + /api/settings.
+               RU: Сборка/версия для операторов (SOU-68); из шаблона + /api/settings. -->
+          <p id="build-version" class="build-version" title="Build / Сборка" aria-label="Build version">
+            Сборка / Build: <span id="build-version-value">{{ version }}</span>
+          </p>
         </section>
 
         <section class="panel">
@@ -2294,6 +2311,12 @@
         fillToggle.checked = data.settings.autoFillQueue;
       }
       renderAutoFillTagsHint(data.settings?.autoFillTags);
+      // Keep footer in sync with API version field (SOU-68).
+      // RU: Держим footer в синхроне с полем version API (SOU-68).
+      const verEl = document.getElementById("build-version-value");
+      if (verEl && typeof data.version === "string" && data.version) {
+        verEl.textContent = data.version;
+      }
     }
 
     async function boot() {

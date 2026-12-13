@@ -28,6 +28,7 @@ from sound_manager import (
     is_upload_unlimited,
     resolve_max_upload_bytes,
 )
+from version_info import resolve_version
 
 load_dotenv()
 
@@ -358,7 +359,9 @@ def _register_routes(flask_app: Flask) -> None:
         """Serve the main soundboard HTML page.
         RU: Отдаёт главную HTML-страницу саундборда.
         """
-        return render_template("index.html")
+        # Build string for the discreet footer (env / package / git / unknown).
+        # RU: Строка сборки для discreet footer (env / package / git / unknown).
+        return render_template("index.html", version=resolve_version())
 
     @flask_app.get("/api/tracks")
     def api_list_tracks():
@@ -541,8 +544,19 @@ def _register_routes(flask_app: Flask) -> None:
     def api_get_settings():
         """Return global app settings (LUFS, rotate, auto-fill, autoLoudness).
         RU: Возвращает глобальные настройки (LUFS, смена фонов, автозаполнение, autoLoudness).
+
+        Also includes top-level ``version`` (SOU-68): env ``SOUNDDECK_VERSION``,
+        else package/git, else ``unknown`` — same string as the UI footer.
+        RU: Также top-level ``version`` (SOU-68): env ``SOUNDDECK_VERSION``,
+        иначе package/git, иначе ``unknown`` — та же строка, что в footer UI.
         """
-        return jsonify({"ok": True, "settings": sounds.get_settings()})
+        return jsonify(
+            {
+                "ok": True,
+                "settings": sounds.get_settings(),
+                "version": resolve_version(),
+            }
+        )
 
     @flask_app.patch("/api/settings")
     def api_patch_settings():

@@ -48,6 +48,11 @@ COPY . .
 RUN mkdir -p /app/data/uploads /app/data/backgrounds \
     && chmod +x /app/docker-entrypoint.sh
 
+# Optional bake-in of the UI/API build string (SOU-68). Empty → runtime
+# falls back to package version / git SHA / unknown via version_info.
+# RU: Опциональная запечённая строка сборки для UI/API (SOU-68). Пусто →
+# runtime берёт package / git SHA / unknown через version_info.
+ARG SOUNDDECK_VERSION=
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -55,7 +60,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
     FLASK_PORT=5000 \
     SOUNDDECK_UPLOAD_DIR=/app/data/uploads \
     SOUNDDECK_BACKGROUNDS_DIR=/app/data/backgrounds \
-    SOUNDDECK_DB_PATH=/app/data/sounddeck.db
+    SOUNDDECK_DB_PATH=/app/data/sounddeck.db \
+    SOUNDDECK_VERSION=${SOUNDDECK_VERSION}
 
 EXPOSE 5000
 

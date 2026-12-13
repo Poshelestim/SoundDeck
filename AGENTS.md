@@ -25,6 +25,7 @@ FFmpeg must be on PATH (Discord playback + loudness). Without `DISCORD_TOKEN` in
 | `bot.py` | `DiscordBotService`: join/play/skip/stop, queue pump, auto-leave empty VC |
 | `loudness.py`, `media_duration.py` | FFmpeg loudnorm/LUFS; ffprobe duration |
 | `queue_autofill.py`, `restart_control.py` | Autoplay fill of empty queue; restart via exit code **75** |
+| `version_info.py` | Build/version string (`SOUNDDECK_VERSION` → package → git SHA → `unknown`) for UI footer + `GET /api/settings` |
 | `templates/index.html` | Single-page UI (product copy is Russian) |
 | `scripts/` | `run_watchdog.py` (sets `SOUNDDECK_WATCHDOG=1`), `migrate_to_data_dir.py` |
 | `tests/` | pytest; `conftest.py` holds all hermetic fixtures |
@@ -32,7 +33,7 @@ FFmpeg must be on PATH (Discord playback + loudness). Without `DISCORD_TOKEN` in
 
 Read the docs before changing their area — this file only points to them:
 - `docs/API.md` — REST API reference (every route, errors, pagination)
-- `docs/CONSTANTS.md` — upload limits and env knobs (`SOUNDDECK_MAX_UPLOAD_BYTES`, `MIN_UPLOAD_FREE_BYTES`, `ALLOWED_EXTENSIONS`)
+- `docs/CONSTANTS.md` — upload limits and env knobs (`SOUNDDECK_MAX_UPLOAD_BYTES`, `SOUNDDECK_VERSION`, `MIN_UPLOAD_FREE_BYTES`, `ALLOWED_EXTENSIONS`)
 - `docs/HANDOFF.md` — current status, history, **§6 known issues and open races** (read before touching delete/restart/pump logic), backlog
 - `README.md` — run/Docker/GHCR details; `.env.example` — all env vars
 
