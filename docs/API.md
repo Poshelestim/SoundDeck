@@ -156,7 +156,7 @@ JSON; at least one of:
 |-------|--------|
 | `targetLufs` / `target_lufs` | Clamp **−50…0** (default **−16**). Does **not** recompute existing volumes |
 | `backgroundRotateSeconds` / `background_rotate_seconds` | Clamp **5…600** (default **45**) |
-| `autoFillQueue` / `auto_fill_queue` | Bool; refill empty pending up to queue max |
+| `autoFillQueue` / `auto_fill_queue` | Bool; refill empty pending up to **1** item |
 | `autoFillTags` / `auto_fill_tags` | Tag list / comma string (OR filter; empty = full library) |
 | `autoLoudness` / `auto_loudness` | Bool (or `1`/`true`/`yes`/`on` vs `0`/`false`/`no`/`off`). Global for **new** uploads; invalid value → **400** |
 

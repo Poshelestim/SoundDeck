@@ -1,5 +1,5 @@
-"""Auto-fill an empty pending play queue from the library (SOU-32 / SOU-45).
-RU: Автозаполнение пустой ожидающей очереди из библиотеки (SOU-32 / SOU-45).
+"""Auto-fill an empty pending play queue from the library (SOU-32 / SOU-45 / SOU-64).
+RU: Автозаполнение пустой ожидающей очереди из библиотеки (SOU-32 / SOU-45 / SOU-64).
 
 Triggered from the idle pump (stall prevention) and from queue-change / settings
 enable paths so pending is topped up even while a track is still playing.
@@ -18,6 +18,10 @@ from sound_manager import SoundManager
 
 logger = logging.getLogger("sounddeck.autofill")
 
+# When auto-fill is on and pending is empty, enqueue this many tracks (SOU-64).
+# RU: При вкл. auto-fill и пустом pending ставим столько треков (SOU-64).
+AUTOFILL_PENDING_TARGET = 1
+
 
 def try_autofill_empty_queue(
     queue: QueueService,
@@ -25,18 +29,18 @@ def try_autofill_empty_queue(
     *,
     rng: random.Random | None = None,
 ) -> int:
-    """If auto-fill is on and pending is empty, fill up to ``queue.max_size``.
-    RU: Если автозаполнение вкл и pending пуст — заполнить до ``queue.max_size``.
+    """If auto-fill is on and pending is empty, top up to one pending item.
+    RU: Если автозаполнение вкл и pending пуст — добрать до одного pending-элемента.
 
     Respects persisted ``autoFillTags`` (OR filter; empty → full library), same
     semantics as POST /api/queue/random. Picks a random sample without replacement
-    when the pool is large enough; if the pool is smaller than free slots, uses
+    when the pool is large enough; if the pool is smaller than needed slots, uses
     the whole pool (no padding with duplicates in one batch).
     Never exceeds the pending cap. Returns the number of items enqueued (0 when
     disabled, already non-empty, or no matching tracks).
     RU: Учитывает сохранённые ``autoFillTags`` (OR; пусто → вся библиотека), та же
     семантика что POST /api/queue/random. Без повторов в одном batch при достаточном
-    пуле; если пул меньше свободных слотов — весь пул (без добивки дублями).
+    пуле; если пул меньше нужных слотов — весь пул (без добивки дублями).
     Никогда не превышает лимит pending. Возвращает число добавленных (0 если
     выкл, очередь уже не пуста, или нет подходящих треков).
     """
@@ -56,21 +60,27 @@ def try_autofill_empty_queue(
         )
         return 0
 
-    free = queue.max_size - queue.pending_count()
+    # Top up to AUTOFILL_PENDING_TARGET (1), never past the queue cap.
+    # RU: Добрать до AUTOFILL_PENDING_TARGET (1), не выше лимита очереди.
+    free = min(
+        AUTOFILL_PENDING_TARGET - queue.pending_count(),
+        queue.max_size - queue.pending_count(),
+    )
     if free <= 0:
         return 0
 
     picker = rng if rng is not None else random
-    # Without-replacement sample for a varied batch; shuffle then take free slots.
-    # RU: Выборка без повторов для разнообразного batch; shuffle и берём free слотов.
+    # Without-replacement sample; shuffle then take free slots (usually 1).
+    # RU: Выборка без повторов; shuffle и берём free слотов (обычно 1).
     shuffled = list(pool)
     picker.shuffle(shuffled)
     chosen = shuffled[:free]
     added = queue.enqueue_many(chosen)
     if added:
         logger.info(
-            "Auto-filled %d track(s) into empty queue (max=%d, tags=%s)",
+            "Auto-filled %d track(s) into empty queue (target=%d, max=%d, tags=%s)",
             len(added),
+            AUTOFILL_PENDING_TARGET,
             queue.max_size,
             tags or "all",
         )

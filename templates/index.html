@@ -703,13 +703,13 @@
               <button id="btn-save-bg-rotate" class="ghost" type="button">Сохранить</button>
             </div>
             <p class="hint" style="margin:6px 0 0;">5–600 секунд. Таймер ротатора перезапускается сразу после сохранения.</p>
-            <!-- Auto-fill empty queue when playback would stall (SOU-32).
-                 RU: Автозаполнение пустой очереди, когда воспроизведение иначе остановится (SOU-32). -->
+            <!-- Auto-fill empty pending to 1 item (SOU-32 / SOU-64).
+                 RU: Автозаполнение пустого pending до 1 элемента (SOU-32 / SOU-64). -->
             <label class="row" style="margin-top:12px;align-items:center;gap:8px;cursor:pointer;">
               <input id="auto-fill-queue" type="checkbox">
               <span>Автозаполнение очереди</span>
             </label>
-            <p class="hint" style="margin:6px 0 0;">Когда pending пуст (после конца трека, Clear или включения) — случайные треки до лимита (15). Учитывает выбранные теги фильтра; пустой фильтр = вся библиотека.</p>
+            <p class="hint" style="margin:6px 0 0;">Когда pending пуст (после конца трека, Clear или включения) — один случайный трек. Учитывает выбранные теги фильтра; пустой фильтр = вся библиотека.</p>
             <p id="auto-fill-tags-hint" class="hint" style="margin:4px 0 0;" hidden></p>
             <!-- Process restart (SOU-24): localhost + SOUNDDECK_WATCHDOG; queue clears.
                  RU: Перезапуск процесса (SOU-24): localhost + SOUNDDECK_WATCHDOG; очередь сбрасывается. -->
