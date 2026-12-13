@@ -706,11 +706,11 @@
               <button id="btn-save-bg-rotate" class="ghost" type="button">Сохранить</button>
             </div>
             <p class="hint" style="margin:6px 0 0;">5–600 секунд. Таймер ротатора перезапускается сразу после сохранения.</p>
-            <!-- Auto-fill empty queue when playback would stall (SOU-32).
-                 RU: Автозаполнение пустой очереди, когда воспроизведение иначе остановится (SOU-32). -->
+            <!-- Autoplay empty queue when playback would stall (SOU-32).
+                 RU: Автовоспроизведение пустой очереди, когда иначе остановится (SOU-32). -->
             <label class="row" style="margin-top:12px;align-items:center;gap:8px;cursor:pointer;">
               <input id="auto-fill-queue" type="checkbox">
-              <span>Автозаполнение очереди</span>
+              <span>Автовоспроизведение</span>
             </label>
             <p class="hint" style="margin:6px 0 0;">Когда pending пуст (после конца трека, Clear или включения) — случайные треки до лимита (15). Учитывает выбранные теги фильтра; пустой фильтр = вся библиотека.</p>
             <p id="auto-fill-tags-hint" class="hint" style="margin:4px 0 0;" hidden></p>
@@ -1217,8 +1217,8 @@
           const idx = selectedFilterTags.findIndex(t => t.toLowerCase() === fold);
           if (idx >= 0) selectedFilterTags.splice(idx, 1);
           else selectedFilterTags.push(tag);
-          // Keep server auto-fill tag filter in sync with chips when auto-fill is on.
-          // RU: Держим серверный фильтр тегов auto-fill в синхроне с чипами, если вкл.
+          // Keep server autoplay tag filter in sync with chips when autoplay is on.
+          // RU: Держим серверный фильтр тегов автовоспроизведения в синхроне с чипами, если вкл.
           syncAutoFillTagsFromFilter().catch(() => {});
           tracksPage = 1;
           refreshTracks().catch(e => toast(e.message, true));
@@ -2018,8 +2018,8 @@
       }
     };
 
-    // Toggle empty-queue auto-fill; snapshot current tag filter when enabling.
-    // RU: Переключатель автозаполнения пустой очереди; при включении снимок фильтра тегов.
+    // Toggle empty-queue autoplay; snapshot current tag filter when enabling.
+    // RU: Переключатель автовоспроизведения пустой очереди; при включении снимок фильтра тегов.
     document.getElementById("auto-fill-queue").onchange = async (e) => {
       const enabled = !!e.target.checked;
       try {
@@ -2037,16 +2037,16 @@
         e.target.checked = !!next;
         renderAutoFillTagsHint(data.settings?.autoFillTags ?? data.autoFillTags);
         if (!next) {
-          toast("Автозаполнение очереди: выкл");
+          toast("Автовоспроизведение: выкл");
         } else {
           const n = data.autoFillEnqueued;
           if (typeof n === "number" && n > 0) {
-            toast(`Автозаполнение: вкл, в очередь +${n}`);
+            toast(`Автовоспроизведение: вкл, в очередь +${n}`);
             await refreshQueue();
           } else if (selectedFilterTags.length) {
-            toast("Автозаполнение: вкл (нет треков по выбранным тегам или очередь уже не пуста)");
+            toast("Автовоспроизведение: вкл (нет треков по выбранным тегам или очередь уже не пуста)");
           } else {
-            toast("Автозаполнение очереди: вкл");
+            toast("Автовоспроизведение: вкл");
           }
         }
       } catch (err) {
@@ -2233,8 +2233,8 @@
     };
 
     /**
-     * Persist auto-fill tags from the current library filter chips (SOU-32).
-     * RU: Сохраняет теги автозаполнения из текущих чипов фильтра библиотеки (SOU-32).
+     * Persist autoplay tags from the current library filter chips (SOU-32).
+     * RU: Сохраняет теги автовоспроизведения из текущих чипов фильтра библиотеки (SOU-32).
      * Fire-and-forget; failures toast so the operator knows sync failed.
      * RU: Без блокировки UI; ошибка — toast, чтобы было видно сбой синхронизации.
      */
@@ -2253,8 +2253,8 @@
     }
 
     /**
-     * Show which OR-tags the server uses for auto-fill (may differ from chips after reload).
-     * RU: Показывает OR-теги сервера для auto-fill (после reload могут отличаться от чипов).
+     * Show which OR-tags the server uses for autoplay (may differ from chips after reload).
+     * RU: Показывает OR-теги сервера для автовоспроизведения (после reload могут отличаться от чипов).
      */
     function renderAutoFillTagsHint(tags) {
       const el = document.getElementById("auto-fill-tags-hint");
@@ -2268,13 +2268,13 @@
       }
       el.hidden = false;
       el.textContent = list.length
-        ? `Фильтр автозаполнения: ${list.join(", ")}`
-        : "Фильтр автозаполнения: вся библиотека";
+        ? `Фильтр автовоспроизведения: ${list.join(", ")}`
+        : "Фильтр автовоспроизведения: вся библиотека";
     }
 
     /**
-     * Load LUFS, background rotate, auto-fill, and global autoLoudness from /api/settings.
-     * RU: Грузит LUFS, интервал фонов, автозаполнение и глобальный autoLoudness из /api/settings.
+     * Load LUFS, background rotate, autoplay, and global autoLoudness from /api/settings.
+     * RU: Грузит LUFS, интервал фонов, автовоспроизведение и глобальный autoLoudness из /api/settings.
      * Applies rotate seconds and restarts the timer when the value changes.
      * RU: Применяет секунды ротации и перезапускает таймер при смене значения.
      */

@@ -418,7 +418,7 @@ Highlights / кратко:
 | Upload | `POST /api/tracks` — disk guard **507** `insufficient_disk`; duplicate SHA-256 **409** `duplicate_track`; loudness follows global `autoLoudness` |
 | Multi-select | `POST /api/queue/batch`, `POST /api/tracks/bulk-tags` (`mode`: `add`\|`replace`) |
 | Disk | `GET /api/disk` — free/total on uploads volume + `uploadAllowed` |
-| Settings | `GET`·`PATCH /api/settings` — LUFS, background rotate, auto-fill, **`autoLoudness`** (default on) |
+| Settings | `GET`·`PATCH /api/settings` — LUFS, background rotate, autoplay (`autoFillQueue`), **`autoLoudness`** (default on) |
 | Self-deaf | `POST /api/discord/self-deaf` — `{ "selfDeaf": true\|false }` (never self-mute) |
 | Restart | `POST /api/system/restart` — needs `SOUNDDECK_WATCHDOG=1`; exit **75** |
 | Upload max | `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited) |
@@ -438,7 +438,7 @@ Operator-facing caps enforced in code (not every constant — the ones that chan
 | Pending queue | **15** | Now-playing excluded; full → `409` `queue_full` |
 | Track volume | **0–200%** (`0.0–2.0`) | Browser preview HTML audio capped at 100% |
 | Target LUFS | **−16** default; clamp **−50…0** | `GET`·`PATCH /api/settings` (`targetLufs`) |
-| Auto-fill queue | **off** | Settings toggle; fills pending up to queue max |
+| Autoplay | **off** | Settings toggle (`autoFillQueue`); fills pending up to queue max |
 
 Examples (default is already unlimited when unset):
 

@@ -243,12 +243,12 @@ def test_api_enable_autofill_enqueues_from_library(flask_client):
 
 
 def test_index_has_auto_fill_toggle(flask_client):
-    """Index HTML exposes the auto-fill checkbox and settings wiring.
-    RU: index HTML содержит checkbox автозаполнения и привязку к settings.
+    """Index HTML exposes the autoplay checkbox and settings wiring.
+    RU: index HTML содержит checkbox автовоспроизведения и привязку к settings.
     """
     html = flask_client.get("/").get_data(as_text=True)
     assert 'id="auto-fill-queue"' in html
-    assert "Автозаполнение очереди" in html
+    assert "Автовоспроизведение" in html
     assert "autoFillQueue" in html
     assert "autoFillTags" in html
     assert "syncAutoFillTagsFromFilter" in html
