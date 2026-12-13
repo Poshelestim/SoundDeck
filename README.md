@@ -425,7 +425,7 @@ Highlights / кратко:
 | Self-deaf | `POST /api/discord/self-deaf` — `{ "selfDeaf": true\|false }` (never self-mute) |
 | Restart | `POST /api/system/restart` — needs `SOUNDDECK_WATCHDOG=1`; exit **75** |
 | Upload max | `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited) |
-| Build version | `SOUNDDECK_VERSION` (optional) — UI footer under Discord settings; else package/git/`unknown` |
+| Build version | `SOUNDDECK_VERSION` (optional) — UI footer under Discord settings; GHCR bake: `run_number` on main/branch, tag name on `v*`; else package/git/`unknown` |
 
 ## Hard limits / Жёсткие лимиты
 
