@@ -157,9 +157,11 @@ JSON; at least one of:
 |-------|--------|
 | `targetLufs` / `target_lufs` | Clamp **−50…0** (default **−16**). Does **not** recompute existing volumes |
 | `backgroundRotateSeconds` / `background_rotate_seconds` | Clamp **5…600** (default **45**) |
-| `autoFillQueue` / `auto_fill_queue` | Bool; **autoplay** — refill empty pending up to **1** item |
+| `autoFillQueue` / `auto_fill_queue` | Bool; **autoplay** — when pending is empty, start the next library track in **now-playing** (does not enqueue to pending) |
 | `autoFillTags` / `auto_fill_tags` | Tag list / comma string (OR filter for autoplay; empty = full library) |
 | `autoLoudness` / `auto_loudness` | Bool (or `1`/`true`/`yes`/`on` vs `0`/`false`/`no`/`off`). Global for **new** uploads; invalid value → **400** |
+
+Enabling autoplay (or changing tags while on) wakes idle playback. Response may include **`autoFillEnqueued`**: `1` if a matching track is available to start (pending left empty), else `0` (compat key name; does not mean a pending enqueue).
 
 ### `POST /api/settings/recompute-volumes`
 

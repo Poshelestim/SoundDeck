@@ -300,8 +300,8 @@ def test_pump_queue_applies_saved_track_volume(bot_pair, tmp_path, wav_file_stor
 
 
 def test_pump_autofills_empty_queue_when_enabled(bot_pair, wav_file_storage):
-    """Idle pump with empty pending auto-fills then plays the first track (SOU-32).
-    RU: Idle pump при пустом pending автозаполняет и играет первый трек (SOU-32).
+    """Idle pump with empty pending starts autoplay track in now-playing (SOU-69).
+    RU: Idle pump при пустом pending стартует трек autoplay в now-playing (SOU-69).
 
     Disabled setting must leave the queue empty and not call voice.play.
     RU: Выключенная настройка оставляет очередь пустой и не вызывает voice.play.
@@ -316,8 +316,8 @@ def test_pump_autofills_empty_queue_when_enabled(bot_pair, wav_file_storage):
     bot._stop_requested = False
 
     async def _run_disabled():
-        """Pump with auto-fill off — should idle with nothing to play.
-        RU: Pump при выкл. auto-fill — простой без воспроизведения.
+        """Pump with autoplay off — should idle with nothing to play.
+        RU: Pump при выкл. autoplay — простой без воспроизведения.
         """
         bot._loop = asyncio.get_running_loop()
         await bot._pump_queue()
@@ -331,8 +331,8 @@ def test_pump_autofills_empty_queue_when_enabled(bot_pair, wav_file_storage):
     queue_service_max = queue.max_size
 
     async def _run_enabled():
-        """Pump with auto-fill on — fills then plays head.
-        RU: Pump при вкл. auto-fill — заполняет и играет голову.
+        """Pump with autoplay on — start_now then plays (pending stays empty).
+        RU: Pump при вкл. autoplay — start_now и играет (pending пуст).
         """
         bot._loop = asyncio.get_running_loop()
         with patch("bot.discord.FFmpegPCMAudio", return_value=object()):
@@ -343,15 +343,15 @@ def test_pump_autofills_empty_queue_when_enabled(bot_pair, wav_file_storage):
     voice.play.assert_called_once()
     snap = queue.snapshot()
     assert snap["nowPlaying"]["trackId"] == track["id"]
-    # Disabled bot (no token): pop notify does not top-up; pending empty, NP set.
-    # RU: Выключенный бот (без токена): notify от pop не дозаполняет; pending пуст, NP есть.
+    # Direct play: pending never held the autoplay track.
+    # RU: Прямой старт: pending никогда не держал трек autoplay.
     assert snap["queue"] == []
     assert queue_service_max == 15
 
 
-def test_queue_change_autofills_while_playing(bot_pair, wav_file_storage):
-    """Clearing pending mid-track with auto-fill on must top up without waiting for stall.
-    RU: Clear pending mid-track при вкл. auto-fill дозаполняет, не дожидаясь stall.
+def test_queue_change_does_not_prefill_pending_while_playing(bot_pair, wav_file_storage):
+    """Clearing pending mid-track with autoplay on must leave pending empty (SOU-69).
+    RU: Clear pending mid-track при вкл. autoplay оставляет pending пустым (SOU-69).
     """
     bot, queue, sounds = bot_pair
     bot.token = "unit-test-placeholder"
@@ -367,18 +367,18 @@ def test_queue_change_autofills_while_playing(bot_pair, wav_file_storage):
     bot._ready.set()
     bot._stop_requested = False
 
-    # Seed then clear: clear's notify → _on_queue_change tops up to 1 while still "playing".
-    # RU: Заполняем и clear: notify от clear → _on_queue_change добирает до 1 при "playing".
+    # Seed then clear: clear's notify must NOT pre-fill pending while still playing.
+    # RU: Заполняем и clear: notify от clear НЕ должен дозаполнять pending при "playing".
     queue.enqueue(sounds.list_tracks()[0])
     assert queue.pending_count() == 1
     queue.clear(clear_now_playing=False)
-    assert queue.pending_count() == 1
+    assert queue.pending_count() == 0
     voice.play.assert_not_called()
 
 
-def test_request_autofill_fills_and_nudges_when_idle(bot_pair, wav_file_storage):
-    """request_autofill enqueues when enabled and schedules pump while idle in VC.
-    RU: request_autofill ставит треки при вкл и планирует pump в idle VC.
+def test_request_autofill_primes_and_nudges_when_idle(bot_pair, wav_file_storage):
+    """request_autofill does not enqueue; schedules pump while idle in VC (SOU-69).
+    RU: request_autofill не ставит в очередь; планирует pump в idle VC (SOU-69).
     """
     bot, queue, sounds = bot_pair
     bot.token = "unit-test-placeholder"
@@ -400,11 +400,9 @@ def test_request_autofill_fills_and_nudges_when_idle(bot_pair, wav_file_storage)
     bot._loop = object()
     bot._ready.set()
 
-    filled = bot.request_autofill()
-    assert filled == 1
-    assert queue.pending_count() == 1
-    # enqueue notify + nudge may each schedule once under the test double.
-    # RU: notify от enqueue и nudge могут каждый раз запланировать под тестовым double.
+    primed = bot.request_autofill()
+    assert primed == 1
+    assert queue.pending_count() == 0
     assert len(scheduled) >= 1
 
 

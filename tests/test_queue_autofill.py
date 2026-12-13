@@ -1,5 +1,5 @@
-"""Empty-queue auto-fill (SOU-32) unit + API tests.
-RU: Юнит- и API-тесты автозаполнения пустой очереди (SOU-32).
+"""Autoplay direct now-playing (SOU-69) unit + API tests.
+RU: Юнит- и API-тесты автовоспроизведения сразу в now-playing (SOU-69).
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ import random
 
 from werkzeug.datastructures import FileStorage
 
-from queue_autofill import try_autofill_empty_queue
+from queue_autofill import autofill_pool_available, pick_autofill_track
 from queue_service import DEFAULT_MAX_QUEUE_SIZE, QueueService
 from sound_manager import SoundManager
 from tests.helpers import make_wav_bytes
@@ -49,21 +49,22 @@ def _seed_tracks(
 
 
 def test_autofill_noop_when_disabled(tmp_library):
-    """Disabled setting leaves an empty queue untouched.
-    RU: Выключенная настройка не трогает пустую очередь.
+    """Disabled setting leaves the queue untouched and returns no pick.
+    RU: Выключенная настройка не трогает очередь и не выбирает трек.
     """
     upload_dir, db_path, _ = tmp_library
     sounds = SoundManager(upload_dir=upload_dir, db_path=db_path)
     queue = QueueService(max_size=5)
     _seed_tracks(sounds, 3)
     assert sounds.get_auto_fill_queue() is False
-    assert try_autofill_empty_queue(queue, sounds) == 0
+    assert pick_autofill_track(sounds) is None
+    assert autofill_pool_available(sounds) is False
     assert queue.pending_count() == 0
 
 
-def test_autofill_fills_to_one_when_enabled(tmp_library):
-    """Enabled auto-fill on empty pending enqueues exactly one item (SOU-64).
-    RU: Включённое auto-fill на пустом pending ставит ровно один элемент (SOU-64).
+def test_autofill_picks_one_without_enqueue(tmp_library):
+    """Enabled autoplay picks one track but does not enqueue to pending (SOU-69).
+    RU: Включённое autoplay выбирает один трек, но не ставит в pending (SOU-69).
     """
     upload_dir, db_path, _ = tmp_library
     sounds = SoundManager(upload_dir=upload_dir, db_path=db_path)
@@ -72,18 +73,20 @@ def test_autofill_fills_to_one_when_enabled(tmp_library):
     sounds.set_auto_fill_queue(True)
 
     rng = random.Random(42)
-    filled = try_autofill_empty_queue(queue, sounds, rng=rng)
-    assert filled == 1
-    assert queue.pending_count() == 1
-    assert queue.is_full() is False
-    ids = {item["trackId"] for item in queue.snapshot()["queue"]}
-    assert ids.issubset({t["id"] for t in tracks})
-    assert len(ids) == 1
+    picked = pick_autofill_track(sounds, rng=rng)
+    assert picked is not None
+    assert picked["id"] in {t["id"] for t in tracks}
+    assert queue.pending_count() == 0
+    assert autofill_pool_available(sounds) is True
 
-    # Second call must not top-up while pending is non-empty.
-    # RU: Повторный вызов не добирает, пока pending не пуст.
-    assert try_autofill_empty_queue(queue, sounds, rng=rng) == 0
-    assert queue.pending_count() == 1
+    # start_now puts it in now-playing, still leaving pending empty.
+    # RU: start_now ставит в now-playing, pending остаётся пустым.
+    item = queue.start_now(picked)
+    snap = queue.snapshot()
+    assert snap["nowPlaying"]["trackId"] == picked["id"]
+    assert snap["nowPlaying"]["itemId"] == item["itemId"]
+    assert snap["queue"] == []
+    assert queue.pending_count() == 0
 
 
 def test_autofill_respects_tag_filter(tmp_library):
@@ -92,39 +95,35 @@ def test_autofill_respects_tag_filter(tmp_library):
     """
     upload_dir, db_path, _ = tmp_library
     sounds = SoundManager(upload_dir=upload_dir, db_path=db_path)
-    queue = QueueService(max_size=5)
     sfx = _seed_tracks(sounds, 2, tags=["sfx"])
     _seed_tracks(sounds, 3, tags=["meme"])
     sounds.set_auto_fill_queue(True)
     sounds.set_auto_fill_tags(["sfx"])
 
-    filled = try_autofill_empty_queue(queue, sounds, rng=random.Random(1))
-    assert filled == 1  # top-up target is 1; pool is sfx-only
-    assert queue.pending_count() == 1
-    queued_ids = {item["trackId"] for item in queue.snapshot()["queue"]}
-    assert queued_ids.issubset({t["id"] for t in sfx})
-    assert len(queued_ids) == 1
+    picked = pick_autofill_track(sounds, rng=random.Random(1))
+    assert picked is not None
+    assert picked["id"] in {t["id"] for t in sfx}
 
 
 def test_autofill_noop_when_library_empty_or_no_tag_match(tmp_library):
-    """Empty library / unmatched tags → 0 enqueued, queue stays empty.
-    RU: Пустая библиотека / нет совпадений тегов → 0, очередь пуста.
+    """Empty library / unmatched tags → no pick.
+    RU: Пустая библиотека / нет совпадений тегов → нет выбора.
     """
     upload_dir, db_path, _ = tmp_library
     sounds = SoundManager(upload_dir=upload_dir, db_path=db_path)
-    queue = QueueService(max_size=3)
     sounds.set_auto_fill_queue(True)
-    assert try_autofill_empty_queue(queue, sounds) == 0
+    assert pick_autofill_track(sounds) is None
+    assert autofill_pool_available(sounds) is False
 
     _seed_tracks(sounds, 2, tags=["sfx"])
     sounds.set_auto_fill_tags(["missing"])
-    assert try_autofill_empty_queue(queue, sounds) == 0
-    assert queue.pending_count() == 0
+    assert pick_autofill_track(sounds) is None
+    assert autofill_pool_available(sounds) is False
 
 
-def test_autofill_does_not_fill_to_queue_max(tmp_library):
-    """Auto-fill tops pending to 1 even when production max is 15 (SOU-64).
-    RU: Auto-fill добирает pending до 1 даже при прод-лимите 15 (SOU-64).
+def test_autofill_does_not_use_pending_slots(tmp_library):
+    """Autoplay never consumes pending capacity (SOU-69).
+    RU: Автовоспроизведение не занимает слоты pending (SOU-69).
     """
     upload_dir, db_path, _ = tmp_library
     sounds = SoundManager(upload_dir=upload_dir, db_path=db_path)
@@ -132,9 +131,10 @@ def test_autofill_does_not_fill_to_queue_max(tmp_library):
     assert queue.max_size == DEFAULT_MAX_QUEUE_SIZE
     _seed_tracks(sounds, DEFAULT_MAX_QUEUE_SIZE + 5)
     sounds.set_auto_fill_queue(True)
-    filled = try_autofill_empty_queue(queue, sounds, rng=random.Random(0))
-    assert filled == 1
-    assert queue.pending_count() == 1
+    picked = pick_autofill_track(sounds, rng=random.Random(0))
+    assert picked is not None
+    queue.start_now(picked)
+    assert queue.pending_count() == 0
     assert queue.is_full() is False
 
 
@@ -203,8 +203,8 @@ def test_api_settings_auto_fill(flask_client):
     assert pdata["autoFillTags"] == ["sfx", "intro"]
     assert pdata["settings"]["autoFillQueue"] is True
     assert pdata["settings"]["autoFillTags"] == ["sfx", "intro"]
-    # Enable path reports how many were enqueued (0 here: empty library / no match).
-    # RU: Путь включения сообщает сколько поставлено (0 здесь: пустая библиотека / нет match).
+    # Enable path reports readiness (0 here: empty library / no match).
+    # RU: Путь включения сообщает готовность (0 здесь: пустая библиотека / нет match).
     assert pdata["autoFillEnqueued"] == 0
 
     # Snake_case aliases work too.
@@ -218,9 +218,9 @@ def test_api_settings_auto_fill(flask_client):
     assert snake.get_json()["settings"]["autoFillTags"] == []
 
 
-def test_api_enable_autofill_enqueues_from_library(flask_client):
-    """PATCH autoFillQueue true immediately enqueues when the library has tracks.
-    RU: PATCH autoFillQueue true сразу ставит треки, если в библиотеке есть треки.
+def test_api_enable_autofill_primes_without_pending(flask_client):
+    """PATCH autoFillQueue true primes autoplay without filling pending (SOU-69).
+    RU: PATCH autoFillQueue true готовит autoplay без заполнения pending (SOU-69).
     """
     import io
 
@@ -239,7 +239,9 @@ def test_api_enable_autofill_enqueues_from_library(flask_client):
     assert body["autoFillQueue"] is True
     assert body["autoFillEnqueued"] == 1
     q = flask_client.get("/api/queue").get_json()
-    assert len(q["queue"]) == 1
+    # Pending stays empty; idle pump would start_now when connected.
+    # RU: Pending пуст; idle pump сделает start_now при подключении.
+    assert len(q["queue"]) == 0
 
 
 def test_index_has_auto_fill_toggle(flask_client):
@@ -254,3 +256,5 @@ def test_index_has_auto_fill_toggle(flask_client):
     assert "syncAutoFillTagsFromFilter" in html
     assert "renderAutoFillTagsHint" in html
     assert "autoFillEnqueued" in html
+    assert "сразу играет следующий" in html
+    assert "в очередь +" not in html

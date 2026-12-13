@@ -52,7 +52,7 @@ MAX_TRACK_VOLUME = 2.0
 # RU: Ключи настроек в том же файле SQLite, что и tracks.
 SETTING_TARGET_LUFS = "target_lufs"
 SETTING_BACKGROUND_ROTATE_SECONDS = "background_rotate_seconds"
-# Auto-fill empty pending queue after stall (SOU-32); off by default.
+# Autoplay: next track → now-playing when pending empty (SOU-69); off by default.
 # RU: Автозаполнение пустой pending-очереди при простое (SOU-32); по умолчанию выкл.
 SETTING_AUTO_FILL_QUEUE = "auto_fill_queue"
 SETTING_AUTO_FILL_TAGS = "auto_fill_tags"
