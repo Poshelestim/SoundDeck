@@ -49,6 +49,20 @@ jobs:
             type=ref,event=tag
             type=sha,prefix=sha-
 
+      # Bake SOUNDDECK_VERSION into the image for the UI footer / GET /api/settings (SOU-68).
+      # Tags → ref name (e.g. v1.2.0); branch builds → pyproject version + short SHA.
+      # RU: Запекаем SOUNDDECK_VERSION в образ для footer UI / GET /api/settings (SOU-68).
+      - name: Resolve SOUNDDECK_VERSION
+        id: ver
+        run: |
+          PKG=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          SHORT="${GITHUB_SHA:0:7}"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${PKG}+${SHORT}" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
@@ -57,5 +71,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            SOUNDDECK_VERSION=${{ steps.ver.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

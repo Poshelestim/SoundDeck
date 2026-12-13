@@ -47,9 +47,9 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
    copy .env.example .env
    ```
 
-   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited — see **Hard limits**).
-
-   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (по умолчанию `-1` без лимита — см. **Hard limits**).
+   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited — see **Hard limits**), `SOUNDDECK_VERSION` (UI/API build string — see [`docs/CONSTANTS.md`](docs/CONSTANTS.md)).
+   
+   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (по умолчанию `-1` без лимита — см. **Hard limits**), `SOUNDDECK_VERSION` (строка сборки в UI/API — см. [`docs/CONSTANTS.md`](docs/CONSTANTS.md)).
 
    **Do not commit `.env` / secrets. / Не коммитьте `.env` и секреты.**
 
@@ -150,9 +150,9 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
    cp .env.example .env
    ```
 
-   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited — see **Hard limits**).
-
-   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (по умолчанию `-1` без лимита — см. **Hard limits**).
+   Edit `.env`: set `DISCORD_TOKEN` (required for Discord voice). Optional: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited — see **Hard limits**), `SOUNDDECK_VERSION` (UI/API build string — see [`docs/CONSTANTS.md`](docs/CONSTANTS.md)).
+   
+   Отредактируйте `.env`: укажите `DISCORD_TOKEN` (нужен для голосового Discord). Опционально: `DISCORD_GUILD_ID`, `DISCORD_VOICE_CHANNEL_ID`, `FLASK_HOST`, `FLASK_PORT`, `SOUNDDECK_MAX_UPLOAD_BYTES` (по умолчанию `-1` без лимита — см. **Hard limits**), `SOUNDDECK_VERSION` (строка сборки в UI/API — см. [`docs/CONSTANTS.md`](docs/CONSTANTS.md)).
 
    **Do not commit `.env` / secrets. / Не коммитьте `.env` и секреты.**
 
@@ -421,10 +421,11 @@ Highlights / кратко:
 | Upload | `POST /api/tracks` — disk guard **507** `insufficient_disk`; duplicate SHA-256 **409** `duplicate_track`; loudness follows global `autoLoudness` |
 | Multi-select | `POST /api/queue/batch`, `POST /api/tracks/bulk-tags` (`mode`: `add`\|`replace`) |
 | Disk | `GET /api/disk` — free/total on uploads volume + `uploadAllowed` |
-| Settings | `GET`·`PATCH /api/settings` — LUFS, background rotate, autoplay (`autoFillQueue`), **`autoLoudness`** (default on) |
+| Settings | `GET`·`PATCH /api/settings` — LUFS, background rotate, autoplay (`autoFillQueue`), **`autoLoudness`** (default on); `GET` also returns top-level **`version`** (SOU-68) |
 | Self-deaf | `POST /api/discord/self-deaf` — `{ "selfDeaf": true\|false }` (never self-mute) |
 | Restart | `POST /api/system/restart` — needs `SOUNDDECK_WATCHDOG=1`; exit **75** |
 | Upload max | `SOUNDDECK_MAX_UPLOAD_BYTES` (default `-1` unlimited) |
+| Build version | `SOUNDDECK_VERSION` (optional) — UI footer under Discord settings; else package/git/`unknown` |
 
 ## Hard limits / Жёсткие лимиты
 

@@ -131,7 +131,7 @@ Free/total space for the **uploads** volume (`shutil.disk_usage` on `SOUNDDECK_U
 
 ### `GET /api/settings`
 
-Returns global settings:
+Returns global settings plus top-level **`version`** (SOU-68) — the same build string shown in the UI footer (`SOUNDDECK_VERSION` env, else package/git, else `unknown`):
 
 ```json
 {
@@ -142,7 +142,8 @@ Returns global settings:
     "autoFillQueue": false,
     "autoFillTags": [],
     "autoLoudness": true
-  }
+  },
+  "version": "1.0.0"
 }
 ```
 

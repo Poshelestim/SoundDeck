@@ -66,10 +66,31 @@ SOUNDDECK_MAX_UPLOAD_BYTES=-1         # explicit unlimited (same as unset)
 
 ---
 
+## `SOUNDDECK_VERSION`
+
+| | |
+|--|--|
+| **Kind** | Env var (`ENV_VERSION` in `version_info.py`) |
+| **Default** | unset → package version (`pyproject.toml` / `importlib.metadata`) → short git SHA → `unknown` |
+| **Defined** | Resolved by `version_info.resolve_version()`; exposed on `GET /api/settings` as top-level `version` and in the UI footer under Discord settings |
+| **Override** | Set env `SOUNDDECK_VERSION` before process start (`.env`, Compose, Docker build `ARG`/`ENV`). Restart required. |
+
+**Precedence / Приоритет:** non-empty `SOUNDDECK_VERSION` wins; else package version; else `git rev-parse --short HEAD`; else `unknown`.
+
+**Docker / GHCR:** image build passes `SOUNDDECK_VERSION` as a build-arg (tag or `pyproject+sha`); operators can still override at runtime via Compose/env.
+
+```bash
+SOUNDDECK_VERSION=1.0.0+local
+SOUNDDECK_VERSION=sha-abc1234
+```
+
+---
+
 ## Quick map / Краткая карта
 
 | Symbol / env | Default | Where | Runtime override | Typical HTTP |
 |--------------|---------|-------|------------------|--------------|
 | `SOUNDDECK_MAX_UPLOAD_BYTES` | `-1` unlimited | `sound_manager.py` + `app.py` | Env | **413** (Flask) / **400** (SoundManager) |
+| `SOUNDDECK_VERSION` | package → git SHA → `unknown` | `version_info.py` + UI/API | Env | `GET /api/settings` → `version` |
 | `MIN_UPLOAD_FREE_BYTES` | 1 GiB | `app.py` | — | **507** `insufficient_disk` |
 | `ALLOWED_EXTENSIONS` | `.mp3` `.wav` `.flac` `.m4a` `.ogg` `.opus` | `sound_manager.py` | — | **400** |
