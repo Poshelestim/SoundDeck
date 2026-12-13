@@ -61,9 +61,9 @@ def test_autofill_noop_when_disabled(tmp_library):
     assert queue.pending_count() == 0
 
 
-def test_autofill_fills_up_to_max_when_enabled(tmp_library):
-    """Enabled auto-fill on empty pending enqueues up to max_size without exceeding.
-    RU: Включённое auto-fill на пустом pending ставит до max_size без превышения.
+def test_autofill_fills_to_one_when_enabled(tmp_library):
+    """Enabled auto-fill on empty pending enqueues exactly one item (SOU-64).
+    RU: Включённое auto-fill на пустом pending ставит ровно один элемент (SOU-64).
     """
     upload_dir, db_path, _ = tmp_library
     sounds = SoundManager(upload_dir=upload_dir, db_path=db_path)
@@ -73,19 +73,17 @@ def test_autofill_fills_up_to_max_when_enabled(tmp_library):
 
     rng = random.Random(42)
     filled = try_autofill_empty_queue(queue, sounds, rng=rng)
-    assert filled == 4
-    assert queue.pending_count() == 4
-    assert queue.is_full() is True
+    assert filled == 1
+    assert queue.pending_count() == 1
+    assert queue.is_full() is False
     ids = {item["trackId"] for item in queue.snapshot()["queue"]}
     assert ids.issubset({t["id"] for t in tracks})
-    # One batch: no duplicates when pool >= free slots.
-    # RU: Один batch: без дублей, когда пул >= свободных слотов.
-    assert len(ids) == 4
+    assert len(ids) == 1
 
     # Second call must not top-up while pending is non-empty.
     # RU: Повторный вызов не добирает, пока pending не пуст.
     assert try_autofill_empty_queue(queue, sounds, rng=rng) == 0
-    assert queue.pending_count() == 4
+    assert queue.pending_count() == 1
 
 
 def test_autofill_respects_tag_filter(tmp_library):
@@ -101,10 +99,11 @@ def test_autofill_respects_tag_filter(tmp_library):
     sounds.set_auto_fill_tags(["sfx"])
 
     filled = try_autofill_empty_queue(queue, sounds, rng=random.Random(1))
-    assert filled == 2  # only two sfx tracks in the pool
-    assert queue.pending_count() == 2
+    assert filled == 1  # top-up target is 1; pool is sfx-only
+    assert queue.pending_count() == 1
     queued_ids = {item["trackId"] for item in queue.snapshot()["queue"]}
-    assert queued_ids == {t["id"] for t in sfx}
+    assert queued_ids.issubset({t["id"] for t in sfx})
+    assert len(queued_ids) == 1
 
 
 def test_autofill_noop_when_library_empty_or_no_tag_match(tmp_library):
@@ -123,9 +122,9 @@ def test_autofill_noop_when_library_empty_or_no_tag_match(tmp_library):
     assert queue.pending_count() == 0
 
 
-def test_autofill_default_cap_fifteen(tmp_library):
-    """Production default max (15) is respected by auto-fill.
-    RU: Прод-дефолт max (15) соблюдается автозаполнением.
+def test_autofill_does_not_fill_to_queue_max(tmp_library):
+    """Auto-fill tops pending to 1 even when production max is 15 (SOU-64).
+    RU: Auto-fill добирает pending до 1 даже при прод-лимите 15 (SOU-64).
     """
     upload_dir, db_path, _ = tmp_library
     sounds = SoundManager(upload_dir=upload_dir, db_path=db_path)
@@ -134,8 +133,9 @@ def test_autofill_default_cap_fifteen(tmp_library):
     _seed_tracks(sounds, DEFAULT_MAX_QUEUE_SIZE + 5)
     sounds.set_auto_fill_queue(True)
     filled = try_autofill_empty_queue(queue, sounds, rng=random.Random(0))
-    assert filled == DEFAULT_MAX_QUEUE_SIZE
-    assert queue.pending_count() == DEFAULT_MAX_QUEUE_SIZE
+    assert filled == 1
+    assert queue.pending_count() == 1
+    assert queue.is_full() is False
 
 
 def test_enqueue_many_single_notify_and_cap():
@@ -237,18 +237,18 @@ def test_api_enable_autofill_enqueues_from_library(flask_client):
     assert patched.status_code == 200
     body = patched.get_json()
     assert body["autoFillQueue"] is True
-    assert body["autoFillEnqueued"] >= 1
+    assert body["autoFillEnqueued"] == 1
     q = flask_client.get("/api/queue").get_json()
-    assert len(q["queue"]) >= 1
+    assert len(q["queue"]) == 1
 
 
 def test_index_has_auto_fill_toggle(flask_client):
-    """Index HTML exposes the auto-fill checkbox and settings wiring.
-    RU: index HTML содержит checkbox автозаполнения и привязку к settings.
+    """Index HTML exposes the autoplay checkbox and settings wiring.
+    RU: index HTML содержит checkbox автовоспроизведения и привязку к settings.
     """
     html = flask_client.get("/").get_data(as_text=True)
     assert 'id="auto-fill-queue"' in html
-    assert "Автозаполнение очереди" in html
+    assert "Автовоспроизведение" in html
     assert "autoFillQueue" in html
     assert "autoFillTags" in html
     assert "syncAutoFillTagsFromFilter" in html

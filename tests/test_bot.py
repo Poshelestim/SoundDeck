@@ -367,12 +367,12 @@ def test_queue_change_autofills_while_playing(bot_pair, wav_file_storage):
     bot._ready.set()
     bot._stop_requested = False
 
-    # Seed then clear: clear's notify → _on_queue_change tops up while still "playing".
-    # RU: Заполняем и clear: notify от clear → _on_queue_change дозаполняет при "playing".
+    # Seed then clear: clear's notify → _on_queue_change tops up to 1 while still "playing".
+    # RU: Заполняем и clear: notify от clear → _on_queue_change добирает до 1 при "playing".
     queue.enqueue(sounds.list_tracks()[0])
     assert queue.pending_count() == 1
     queue.clear(clear_now_playing=False)
-    assert queue.pending_count() == 2
+    assert queue.pending_count() == 1
     voice.play.assert_not_called()
 
 
