@@ -50,17 +50,18 @@ jobs:
             type=sha,prefix=sha-
 
       # Bake SOUNDDECK_VERSION into the image for the UI footer / GET /api/settings (SOU-68).
-      # Tags → ref name (e.g. v1.2.0); branch builds → pyproject version + short SHA.
+      # Branch/main → github.run_number (same as GHCR :<run_number> tag).
+      # Git tag v* → tag name (e.g. v1.2.0), matching image :v1.2.0.
       # RU: Запекаем SOUNDDECK_VERSION в образ для footer UI / GET /api/settings (SOU-68).
+      # Branch/main → github.run_number (как тег GHCR :<run_number>).
+      # Git tag v* → имя тега (напр. v1.2.0), как образ :v1.2.0.
       - name: Resolve SOUNDDECK_VERSION
         id: ver
         run: |
-          PKG=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
-          SHORT="${GITHUB_SHA:0:7}"
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           else
-            echo "version=${PKG}+${SHORT}" >> "$GITHUB_OUTPUT"
+            echo "version=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build and push

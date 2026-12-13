@@ -77,11 +77,19 @@ SOUNDDECK_MAX_UPLOAD_BYTES=-1         # explicit unlimited (same as unset)
 
 **Precedence / Приоритет:** non-empty `SOUNDDECK_VERSION` wins; else package version; else `git rev-parse --short HEAD`; else `unknown`.
 
-**Docker / GHCR:** image build passes `SOUNDDECK_VERSION` as a build-arg (tag or `pyproject+sha`); operators can still override at runtime via Compose/env.
+**Docker / GHCR:** image build passes `SOUNDDECK_VERSION` as a build-arg:
+
+| Build trigger | Baked `SOUNDDECK_VERSION` | Matches image tag |
+|---------------|---------------------------|-------------------|
+| `main` / branch push | `github.run_number` (e.g. `123`) | `:<run_number>` |
+| git tag `v*` | tag name (e.g. `v1.2.0`) | `:v1.2.0` |
+
+Operators can still override at runtime via Compose/env.
 
 ```bash
-SOUNDDECK_VERSION=1.0.0+local
-SOUNDDECK_VERSION=sha-abc1234
+SOUNDDECK_VERSION=123          # same as GHCR :123 CI ordinal
+SOUNDDECK_VERSION=v1.2.0       # same as release image tag
+SOUNDDECK_VERSION=1.0.0+local  # local override
 ```
 
 ---
