@@ -203,6 +203,29 @@ class QueueService:
         with self._lock:
             return len(self._items) >= self._max_size
 
+    @staticmethod
+    def _item_from_track(track: dict[str, Any]) -> dict[str, Any]:
+        """Build a queue/now-playing item snapshot from a library track.
+        RU: Собирает снимок элемента очереди/now-playing из трека библиотеки.
+        """
+        # Snapshot volume so Discord play can apply gain without an extra DB hit;
+        # PATCH volume also refreshes matching queue/nowPlaying snapshots.
+        # RU: Снимок volume — Discord применяет gain без лишнего чтения БД;
+        # PATCH volume также обновляет снимки в очереди/nowPlaying.
+        try:
+            volume = float(track.get("volume", 1.0))
+        except (TypeError, ValueError):
+            volume = 1.0
+        return {
+            "itemId": uuid.uuid4().hex,
+            "trackId": track["id"],
+            "title": track.get("nickname") or track.get("title") or track["id"],
+            "filename": track["filename"],
+            "path": track["path"],
+            "url": track.get("url"),
+            "volume": volume,
+        }
+
     def enqueue(self, track: dict[str, Any]) -> dict[str, Any]:
         """Append a library track as a queue item and notify listeners.
         RU: Добавляет трек библиотеки в очередь и уведомляет слушателей.
@@ -215,23 +238,7 @@ class QueueService:
         Copies track.volume into the queue item for Discord playback snapshots.
         RU: Копирует track.volume в элемент очереди для снимков Discord playback.
         """
-        # Snapshot volume so Discord play can apply gain without an extra DB hit;
-        # PATCH volume also refreshes matching queue/nowPlaying snapshots.
-        # RU: Снимок volume — Discord применяет gain без лишнего чтения БД;
-        # PATCH volume также обновляет снимки в очереди/nowPlaying.
-        try:
-            volume = float(track.get("volume", 1.0))
-        except (TypeError, ValueError):
-            volume = 1.0
-        item = {
-            "itemId": uuid.uuid4().hex,
-            "trackId": track["id"],
-            "title": track.get("nickname") or track.get("title") or track["id"],
-            "filename": track["filename"],
-            "path": track["path"],
-            "url": track.get("url"),
-            "volume": volume,
-        }
+        item = self._item_from_track(track)
         with self._lock:
             # Cap pending only — NP can still play while 15 wait.
             # RU: Лимит только pending — NP может играть при 15 ожидающих.
@@ -247,9 +254,9 @@ class QueueService:
         RU: Добавляет много треков под одним lock; один notify, если что-то добавилось.
 
         Stops when the pending cap is reached (does not raise QueueFullError).
-        Used by empty-queue auto-fill so one batch does not spawn N pump wakes.
+        Used by batch enqueue so one batch does not spawn N pump wakes.
         RU: Останавливается на лимите pending (без QueueFullError).
-        Для автозаполнения пустой очереди — один batch без N пробуждений pump.
+        Для пакетного enqueue — один batch без N пробуждений pump.
         """
         if not tracks:
             return []
@@ -258,24 +265,27 @@ class QueueService:
             for track in tracks:
                 if len(self._items) >= self._max_size:
                     break
-                try:
-                    volume = float(track.get("volume", 1.0))
-                except (TypeError, ValueError):
-                    volume = 1.0
-                item = {
-                    "itemId": uuid.uuid4().hex,
-                    "trackId": track["id"],
-                    "title": track.get("nickname") or track.get("title") or track["id"],
-                    "filename": track["filename"],
-                    "path": track["path"],
-                    "url": track.get("url"),
-                    "volume": volume,
-                }
+                item = self._item_from_track(track)
                 self._items.append(item)
                 added.append(dict(item))
         if added:
             self._notify()
         return added
+
+    def start_now(self, track: dict[str, Any]) -> dict[str, Any]:
+        """Set now-playing from a library track without touching pending (autoplay).
+        RU: Ставит now-playing из трека библиотеки, не трогая pending (автовоспроизведение).
+
+        Used when autoplay starts the next track directly after idle/end-of-track
+        instead of leaving it in the pending queue (SOU-69).
+        RU: Когда автовоспроизведение сразу стартует следующий трек после idle/конца
+        трека, а не оставляет его в pending (SOU-69).
+        """
+        item = self._item_from_track(track)
+        with self._lock:
+            self._now_playing = dict(item)
+        self._notify()
+        return dict(item)
 
     def remove(self, item_id: str) -> bool:
         """Remove one queued item by itemId; return whether anything changed.

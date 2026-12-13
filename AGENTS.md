@@ -24,7 +24,7 @@ FFmpeg must be on PATH (Discord playback + loudness). Without `DISCORD_TOKEN` in
 | `queue_service.py` | In-memory queue + nowPlaying — lost on restart by design |
 | `bot.py` | `DiscordBotService`: join/play/skip/stop, queue pump, auto-leave empty VC |
 | `loudness.py`, `media_duration.py` | FFmpeg loudnorm/LUFS; ffprobe duration |
-| `queue_autofill.py`, `restart_control.py` | Autoplay fill of empty queue; restart via exit code **75** |
+| `queue_autofill.py`, `restart_control.py` | Autoplay pick → direct now-playing; restart via exit code **75** |
 | `version_info.py` | Build/version string (`SOUNDDECK_VERSION` → package → git SHA → `unknown`) for UI footer + `GET /api/settings` |
 | `templates/index.html` | Single-page UI (product copy is Russian) |
 | `scripts/` | `run_watchdog.py` (sets `SOUNDDECK_WATCHDOG=1`), `migrate_to_data_dir.py` |

@@ -80,8 +80,8 @@ def test_cmd_commands_lists_all(bot_pair):
 
 
 def test_cmd_play_enables_autofill(bot_pair, wav_file_storage):
-    """`%play` turns on autoFillQueue and can enqueue via request_autofill.
-    RU: `%play` включает autoFillQueue и может поставить треки через request_autofill.
+    """`%play` turns on autoFillQueue and primes direct play without pending (SOU-69).
+    RU: `%play` включает autoFillQueue и готовит прямой старт без pending (SOU-69).
     """
     bot, queue, sounds = bot_pair
     sounds.add_track(wav_file_storage("a.wav"), nickname="A")
@@ -99,7 +99,9 @@ def test_cmd_play_enables_autofill(bot_pair, wav_file_storage):
     reply = asyncio.run(_run())
     assert sounds.get_auto_fill_queue() is True
     assert "Autoplay enabled" in reply
-    assert queue.pending_count() >= 1
+    assert "now-playing" in reply
+    assert "Enqueued" not in reply
+    assert queue.pending_count() == 0
 
 
 def test_cmd_tags_and_random_respect_autofill_tags(bot_pair, wav_file_storage):

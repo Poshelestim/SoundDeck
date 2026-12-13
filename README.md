@@ -442,7 +442,7 @@ Operator-facing caps enforced in code (not every constant — the ones that chan
 | Pending queue | **15** | Now-playing excluded; full → `409` `queue_full` |
 | Track volume | **0–200%** (`0.0–2.0`) | Browser preview HTML audio capped at 100% |
 | Target LUFS | **−16** default; clamp **−50…0** | `GET`·`PATCH /api/settings` (`targetLufs`) |
-| Autoplay | **off** | Settings toggle (`autoFillQueue`); tops empty pending up to **1** item |
+| Autoplay | **off** | Settings toggle (`autoFillQueue`); next track starts in **now-playing** when pending is empty (does not enqueue) |
 
 Examples (default is already unlimited when unset):
 

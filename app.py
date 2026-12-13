@@ -565,16 +565,16 @@ def _register_routes(flask_app: Flask) -> None:
 
         Changing the LUFS target alone does not recompute existing track volumes —
         use POST /api/settings/recompute-volumes for that.
-        Auto-fill (``autoFillQueue`` / ``autoFillTags``) controls refill of an empty
-        pending queue up to one item (see SOU-32 / SOU-64).
-        ``autoLoudness`` / ``auto_loudness`` is global for new uploads (SOU-55);
-        it is not a per-track or per-upload form field.
+        Autoplay (``autoFillQueue`` / ``autoFillTags``) starts the next library track
+        straight into now-playing when pending is empty (SOU-69); it does not enqueue
+        into pending. ``autoLoudness`` / ``auto_loudness`` is global for new uploads
+        (SOU-55); it is not a per-track or per-upload form field.
         RU: Смена цели LUFS сама по себе не пересчитывает volume существующих треков —
         для этого POST /api/settings/recompute-volumes.
-        Автозаполнение (``autoFillQueue`` / ``autoFillTags``) управляет дозаполнением
-        пустой pending-очереди до одного элемента (SOU-32 / SOU-64).
-        ``autoLoudness`` / ``auto_loudness`` глобален для новых загрузок (SOU-55);
-        это не флаг трека и не поле формы загрузки.
+        Автовоспроизведение (``autoFillQueue`` / ``autoFillTags``) ставит следующий
+        трек библиотеки сразу в now-playing при пустом pending (SOU-69); в pending
+        не ставит. ``autoLoudness`` / ``auto_loudness`` глобален для новых загрузок
+        (SOU-55); это не флаг трека и не поле формы загрузки.
         """
         data = request.get_json(silent=True) or {}
         has_lufs = "targetLufs" in data or "target_lufs" in data
@@ -616,10 +616,15 @@ def _register_routes(flask_app: Flask) -> None:
         if has_auto_loudness:
             raw_loud = data.get("autoLoudness", data.get("auto_loudness"))
             payload["autoLoudness"] = sounds.set_auto_loudness(raw_loud)
-        # Enabling auto-fill (or changing its tags while on) must refill now — do not
-        # wait for the next idle stall / queue notify (SOU-45).
-        # RU: Включение auto-fill (или смена тегов при вкл) дозаполняет сейчас — не ждать
-        # следующего idle stall / notify очереди (SOU-45).
+        # Enabling autoplay (or changing its tags while on) must wake idle playback
+        # now so the next track can start in now-playing — do not wait for the next
+        # natural stall (SOU-69). ``autoFillEnqueued`` remains the response key for
+        # compatibility; value is 1 when a track is available to start (pending left
+        # empty), else 0.
+        # RU: Включение autoplay (или смена тегов при вкл) будит idle сейчас, чтобы
+        # следующий трек стартовал в now-playing — не ждать естественного stall
+        # (SOU-69). Ключ ``autoFillEnqueued`` сохранён для совместимости; 1 если
+        # трек доступен к старту (pending пуст), иначе 0.
         fill_now = payload.get("autoFillQueue") is True or (
             has_auto_tags and sounds.get_auto_fill_queue()
         )

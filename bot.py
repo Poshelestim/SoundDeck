@@ -16,7 +16,7 @@ from typing import Any
 import discord
 
 from media_duration import probe_duration_seconds
-from queue_autofill import try_autofill_empty_queue
+from queue_autofill import autofill_pool_available, pick_autofill_track
 from queue_service import QueueFullError, QueueService
 from sound_manager import (
     DEFAULT_TRACK_VOLUME,
@@ -258,17 +258,17 @@ class DiscordBotService:
         )
 
     async def _cmd_play(self) -> str:
-        """Enable autoplay (autoFillQueue) and top up / wake idle playback.
-        RU: Включает автовоспроизведение (autoFillQueue) и дозаполняет / будит idle.
+        """Enable autoplay (autoFillQueue) and wake idle playback for direct play.
+        RU: Включает автовоспроизведение (autoFillQueue) и будит idle для прямого старта.
         """
         self.sounds.set_auto_fill_queue(True)
-        filled = self.request_autofill()
+        primed = self.request_autofill()
         tags = self.sounds.get_auto_fill_tags()
         tag_note = f" (tags: {', '.join(tags)})" if tags else ""
-        if filled:
+        if primed:
             return (
                 f"Autoplay enabled{tag_note}. "
-                f"Enqueued {filled} track(s)."
+                f"Next track starts in now-playing when idle."
             )
         return f"Autoplay enabled{tag_note}."
 
@@ -580,17 +580,15 @@ class DiscordBotService:
 
         While Stop/hold gates the pump, remember the wake so enqueue is not lost.
         Only when something is actually pending — Stop's own clear must not arm a wake,
-        or auto-fill would restart playback right after Stop (SOU-45).
+        or a later nudge would restart playback right after Stop (SOU-45).
         RU: Пока Stop/hold блокирует pump, запоминаем wake, чтобы enqueue не потерялся.
         Только если pending реально есть — clear от самого Stop не должен ставить wake,
-        иначе auto-fill сразу после Stop снова запустит воспроизведение (SOU-45).
+        иначе поздний nudge сразу после Stop снова запустит воспроизведение (SOU-45).
 
-        Also top up an empty pending list even while a track is still playing when
-        auto-fill is on (clear / last-item pop). Stall-only idle pump left the UI
-        queue empty for the rest of the current track (SOU-45).
-        RU: Также дозаполняет пустой pending даже пока трек ещё играет, если
-        auto-fill вкл (clear / pop последнего). Только idle-pump оставлял очередь
-        в UI пустой до конца текущего трека (SOU-45).
+        Autoplay does **not** pre-fill pending while a track is still playing (SOU-69):
+        the idle pump starts the next track straight into now-playing when current ends.
+        RU: Автовоспроизведение **не** дозаполняет pending, пока трек ещё играет (SOU-69):
+        idle pump ставит следующий трек сразу в now-playing, когда текущий закончится.
         """
         if not self.enabled or not self._loop or not self._ready.is_set():
             return
@@ -604,25 +602,28 @@ class DiscordBotService:
             if self.queue.has_pending():
                 self._wake_after_stop = True
             return
-        if not self.queue.has_pending():
-            try_autofill_empty_queue(self.queue, self.sounds)
         if self._voice and self._voice.is_connected() and not self._voice.is_playing():
             self._schedule_pump()
 
     def request_autofill(self) -> int:
-        """Apply empty-queue auto-fill now and wake idle playback if connected.
-        RU: Сейчас же применяет автозаполнение пустой очереди и будит idle playback.
+        """Wake idle playback so autoplay can start the next track directly (SOU-69).
+        RU: Будит idle playback, чтобы автовоспроизведение сразу стартовало трек (SOU-69).
 
-        Used when the operator enables auto-fill via PATCH /api/settings so an
-        already-idle (or mid-track empty pending) session does not wait for the
-        next natural stall. Returns how many tracks were enqueued.
-        RU: Нужен когда оператор включает auto-fill через PATCH /api/settings, чтобы
-        уже idle (или mid-track с пустым pending) сеанс не ждал следующего stall.
-        Возвращает число поставленных треков.
+        Does **not** enqueue into pending. Used when the operator enables autoplay via
+        PATCH /api/settings or ``%play``. Returns 1 when a matching library track is
+        available and pending is empty (playback can start on the next idle pump),
+        else 0. Manual pending items are left untouched.
+        RU: **Не** ставит в pending. Нужен при включении через PATCH /api/settings или
+        ``%play``. Возвращает 1, если есть подходящий трек и pending пуст (playback
+        стартует на следующем idle pump), иначе 0. Ручной pending не трогает.
         """
-        filled = try_autofill_empty_queue(self.queue, self.sounds)
+        ready = (
+            self.sounds.get_auto_fill_queue()
+            and not self.queue.has_pending()
+            and autofill_pool_available(self.sounds)
+        )
         self.nudge_playback()
-        return filled
+        return 1 if ready else 0
 
     def status(self) -> dict[str, Any]:
         """Build a JSON-friendly Discord status snapshot for the UI/API.
@@ -1103,27 +1104,31 @@ class DiscordBotService:
             if self._voice.is_playing() or self._voice.is_paused():
                 return
 
-            # Stall prevention (SOU-32): when pending is empty and we would idle,
-            # optionally auto-fill from the library (settings toggle + tag filter).
-            # Runs only here — not while a track is still playing with empty pending.
-            # Hold _pump_scheduled so enqueue_many's notify cannot spawn a sibling
-            # pump that races this one (double-fill / double-play).
-            # RU: Анти-простой (SOU-32): если pending пуст и мы бы встали,
-            # опционально автозаполнить из библиотеки (toggle + фильтр тегов).
-            # Только здесь — не пока трек ещё играет при пустом pending.
-            # Держим _pump_scheduled, чтобы notify от enqueue_many не породил
-            # соседний pump (двойное заполнение / double-play).
-            if not self.queue.has_pending():
+            # Autoplay (SOU-69): when pending is empty and we would idle, pick the next
+            # library track and put it straight into now-playing (not pending).
+            # Manual pending still wins via pop_next. Hold _pump_scheduled so
+            # start_now's notify cannot spawn a sibling pump (double-play).
+            # RU: Автовоспроизведение (SOU-69): если pending пуст и мы бы встали —
+            # берём следующий трек библиотеки сразу в now-playing (не в pending).
+            # Ручной pending по-прежнему через pop_next. Держим _pump_scheduled,
+            # чтобы notify от start_now не породил соседний pump (double-play).
+            if self.queue.has_pending():
+                item = self.queue.pop_next()
+            else:
                 self._pump_scheduled = True
                 try:
-                    try_autofill_empty_queue(self.queue, self.sounds)
+                    track = pick_autofill_track(self.sounds)
+                    if track is not None:
+                        item = self.queue.start_now(track)
+                    else:
+                        # Mirror empty pop_next: clear stale nowPlaying if needed.
+                        # RU: Как пустой pop_next: сбрасываем устаревший nowPlaying.
+                        self.queue.clear_now_playing()
+                        item = None
                 finally:
                     self._pump_scheduled = False
 
-            item = self.queue.pop_next()
             if item is None:
-                # pop_next already cleared nowPlaying (and skipped redundant notify).
-                # RU: pop_next уже сбросил nowPlaying (и пропустил лишний notify).
                 return
 
             # Re-check gates after pop: delete hold may have landed mid-pump on another task.
