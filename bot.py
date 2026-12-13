@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import random
 import struct
 import threading
 import time
@@ -16,7 +17,7 @@ import discord
 
 from media_duration import probe_duration_seconds
 from queue_autofill import try_autofill_empty_queue
-from queue_service import QueueService
+from queue_service import QueueFullError, QueueService
 from sound_manager import (
     DEFAULT_TRACK_VOLUME,
     MAX_TRACK_VOLUME,
@@ -29,6 +30,24 @@ logger = logging.getLogger("sounddeck.bot")
 # Brief grace so move_to / join settle before empty-channel Leave.
 # RU: Короткая пауза, чтобы move_to/join успели завершиться до Leave из пустого канала.
 EMPTY_CHANNEL_LEAVE_GRACE_SEC = 1.5
+
+# SOU-18: Discord text chat commands (prefix `%`; any guild chat user; no slash).
+# RU: SOU-18: текстовые команды Discord (префикс `%`; любой в чате; без slash).
+CHAT_COMMAND_PREFIX = "%"
+CHAT_COMMAND_NAMES: tuple[str, ...] = (
+    "play",
+    "skip",
+    "stop",
+    "tags",
+    "random",
+    "queue",
+    "reconnect",
+    "np",
+    "clear",
+    "arrive",
+    "leave",
+    "commands",
+)
 
 
 class DiscordBotService:
@@ -54,6 +73,11 @@ class DiscordBotService:
         self._intents = discord.Intents.default()
         self._intents.guilds = True
         self._intents.voice_states = True
+        # Privileged: required to read `%…` message content in guild text channels (SOU-18).
+        # Enable "Message Content Intent" for the bot in the Discord Developer Portal.
+        # RU: Privileged: нужен, чтобы читать `%…` в текстовых каналах (SOU-18).
+        # Включите Message Content Intent у бота в Discord Developer Portal.
+        self._intents.message_content = True
         # Lazy: creating Client at import/init can bind an asyncio loop and break tests.
         # RU: Лениво: создание Client при import/init может привязать loop и сломать тесты.
         self.client: discord.Client | None = None
@@ -109,8 +133,8 @@ class DiscordBotService:
         return self.client
 
     def _register_events(self, client: discord.Client) -> None:
-        """Attach on_ready / on_disconnect / voice_state handlers to the client.
-        RU: Вешает обработчики on_ready / on_disconnect / voice_state на клиент.
+        """Attach on_ready / on_message / on_disconnect / voice_state handlers.
+        RU: Вешает обработчики on_ready / on_message / on_disconnect / voice_state.
         """
 
         @client.event
@@ -127,6 +151,16 @@ class DiscordBotService:
             RU: Логирует отключения Discord gateway.
             """
             logger.warning("Discord gateway disconnected")
+
+        @client.event
+        async def on_message(message: discord.Message) -> None:
+            """Dispatch SOU-18 `%` chat commands from any guild text-channel user.
+            RU: Диспатчит SOU-18 `%`-команды от любого пользователя в текстовом канале гильдии.
+
+            Ignores DMs, bots, and non-prefix messages. No role/allowlist.
+            RU: Игнорирует ЛС, ботов и сообщения без префикса. Без ролей/allowlist.
+            """
+            await self._on_chat_message(message)
 
         @client.event
         async def on_voice_state_update(
@@ -160,6 +194,239 @@ class DiscordBotService:
                 member,
             )
             self._schedule_empty_leave_check()
+
+    async def _on_chat_message(self, message: discord.Message) -> None:
+        """Parse and run a `%` command from a guild text message (SOU-18).
+        RU: Парсит и выполняет `%`-команду из текстового сообщения гильдии (SOU-18).
+        """
+        if message.guild is None:
+            return
+        author = message.author
+        if getattr(author, "bot", False):
+            return
+        if self.client is not None and self.client.user is not None:
+            if author.id == self.client.user.id:
+                return
+        command = parse_chat_command(message.content or "")
+        if command is None:
+            return
+        try:
+            reply = await self._dispatch_chat_command(command, message)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Chat command %%%s failed: %s", command, exc)
+            reply = f"Error: {exc}"
+        if not reply:
+            return
+        try:
+            await message.channel.send(reply)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to send chat command reply: %s", exc)
+
+    async def _dispatch_chat_command(
+        self, command: str, message: discord.Message
+    ) -> str:
+        """Map a parsed command name to its handler reply text.
+        RU: Сопоставляет имя команды с текстом ответа обработчика.
+        """
+        if command == "play":
+            return await self._cmd_play()
+        if command == "skip":
+            return await self._cmd_skip()
+        if command == "stop":
+            return await self._cmd_stop()
+        if command == "tags":
+            return self._cmd_tags()
+        if command == "random":
+            return self._cmd_random()
+        if command == "queue":
+            return self._cmd_queue()
+        if command == "reconnect":
+            return await self._cmd_reconnect()
+        if command == "np":
+            return self._cmd_np()
+        if command == "clear":
+            return self._cmd_clear()
+        if command == "arrive":
+            return await self._cmd_arrive(message)
+        if command == "leave":
+            return await self._cmd_leave_guild(message)
+        if command == "commands":
+            return self._cmd_commands()
+        return (
+            f"Unknown command `%{command}`. "
+            f"Try `%commands` for the list."
+        )
+
+    async def _cmd_play(self) -> str:
+        """Enable autoplay (autoFillQueue) and top up / wake idle playback.
+        RU: Включает автовоспроизведение (autoFillQueue) и дозаполняет / будит idle.
+        """
+        self.sounds.set_auto_fill_queue(True)
+        filled = self.request_autofill()
+        tags = self.sounds.get_auto_fill_tags()
+        tag_note = f" (tags: {', '.join(tags)})" if tags else ""
+        if filled:
+            return (
+                f"Autoplay enabled{tag_note}. "
+                f"Enqueued {filled} track(s)."
+            )
+        return f"Autoplay enabled{tag_note}."
+
+    async def _cmd_skip(self) -> str:
+        """Skip current track (same as UI skip).
+        RU: Пропуск текущего трека (как UI skip).
+        """
+        await self._skip()
+        return "Skipped."
+
+    async def _cmd_stop(self) -> str:
+        """Stop playback and clear queue (same as UI stop).
+        RU: Стоп воспроизведения и очистка очереди (как UI stop).
+        """
+        await self._stop()
+        return "Stopped."
+
+    def _cmd_tags(self) -> str:
+        """List distinct library tags.
+        RU: Список уникальных тегов библиотеки.
+        """
+        tags = self.sounds.list_all_tags()
+        if not tags:
+            return "No tags in the library."
+        return "Tags: " + ", ".join(tags)
+
+    def _cmd_random(self) -> str:
+        """Enqueue one random track; respect autoFillTags when set.
+        RU: Ставит один случайный трек; учитывает autoFillTags, если заданы.
+        """
+        tags = self.sounds.get_auto_fill_tags()
+        tracks = self.sounds.list_tracks(tags=tags or None)
+        if not tracks:
+            if tags:
+                return f"No tracks match autoFillTags ({', '.join(tags)})."
+            return "Library is empty."
+        track = random.choice(tracks)
+        try:
+            item = self.queue.enqueue(track)
+        except QueueFullError as exc:
+            return exc.message
+        title = item.get("title") or track.get("nickname") or track["id"]
+        filter_note = f" [tags: {', '.join(tags)}]" if tags else ""
+        return f"Queued: {title}{filter_note}"
+
+    def _cmd_queue(self) -> str:
+        """List pending queue titles (not now-playing).
+        RU: Список названий ожидающей очереди (без now-playing).
+        """
+        snap = self.queue.snapshot()
+        pending = snap.get("queue") or []
+        if not pending:
+            return "Queue is empty."
+        lines = [
+            f"{idx}. {item.get('title') or item.get('trackId') or '?'}"
+            for idx, item in enumerate(pending, start=1)
+        ]
+        max_size = snap.get("maxSize")
+        header = f"Queue ({len(pending)}"
+        if max_size is not None:
+            header += f"/{max_size}"
+        header += "):"
+        return header + "\n" + "\n".join(lines)
+
+    async def _cmd_reconnect(self) -> str:
+        """Leave the current voice channel then rejoin the same one (keep queue).
+        RU: Выходит из текущего VC и сразу входит снова (очередь сохраняется).
+        """
+        if not self._voice or not self._voice.is_connected():
+            return "Not connected to a voice channel."
+        channel = self._voice.channel
+        guild_id = self._guild_id
+        channel_id = self._channel_id
+        if channel is not None:
+            if guild_id is None and getattr(channel, "guild", None) is not None:
+                guild_id = channel.guild.id
+            if channel_id is None:
+                channel_id = channel.id
+        if guild_id is None or channel_id is None:
+            return "Cannot reconnect: missing guild/channel."
+        self._cancel_empty_leave_check()
+        # Soft disconnect — do not wipe queue/now-playing (unlike UI Leave).
+        # RU: Мягкий disconnect — без wipe очереди/now-playing (в отличие от UI Leave).
+        if self._voice.is_playing() or self._voice.is_paused():
+            self._voice.stop()
+        await self._voice.disconnect()
+        self._voice = None
+        self._stop_requested = False
+        await self._join(guild_id, channel_id)
+        name = getattr(channel, "name", None) or str(channel_id)
+        return f"Reconnected to {name}."
+
+    def _cmd_np(self) -> str:
+        """Now-playing title plus elapsed/total when known.
+        RU: Сейчас играет: название и elapsed/total, если известны.
+        """
+        snap = self.queue.snapshot()
+        now = snap.get("nowPlaying")
+        if not now:
+            return "Nothing playing."
+        title = now.get("title") or now.get("trackId") or "?"
+        elapsed = now.get("elapsedSec")
+        duration = now.get("durationSec")
+        if elapsed is not None or duration is not None:
+            return (
+                f"Now playing: {title} "
+                f"({_format_mmss(elapsed)}/{_format_mmss(duration)})"
+            )
+        return f"Now playing: {title}"
+
+    def _cmd_clear(self) -> str:
+        """Clear pending queue without stopping now-playing (same as UI clear).
+        RU: Очищает ожидающую очередь, не останавливая now-playing (как UI clear).
+        """
+        self.queue.clear(clear_now_playing=False)
+        return "Queue cleared."
+
+    async def _cmd_arrive(self, message: discord.Message) -> str:
+        """Join the voice channel the calling member is currently in.
+        RU: Входит в голосовой канал, где сейчас находится вызывающий.
+        """
+        author = message.author
+        voice_state = getattr(author, "voice", None)
+        channel = getattr(voice_state, "channel", None) if voice_state else None
+        if channel is None and message.guild is not None:
+            # Fallback: refresh member from guild cache (author may be bare User).
+            # RU: Запасной путь: обновить member из кэша гильдии (author может быть User).
+            member = message.guild.get_member(author.id)
+            if member is not None:
+                voice_state = getattr(member, "voice", None)
+                channel = getattr(voice_state, "channel", None) if voice_state else None
+        if channel is None:
+            return "Join a voice channel first, then use `%arrive`."
+        if not _is_voice_channel(channel):
+            return "You are not in a joinable voice channel."
+        await self._join(channel.guild.id, channel.id)
+        return f"Joined {channel.name}."
+
+    async def _cmd_leave_guild(self, message: discord.Message) -> str:
+        """Leave the Discord guild/server (Nik: leave server, not only VC).
+        RU: Покидает Discord-сервер (Nik: leave сервера, не только VC).
+        """
+        guild = message.guild
+        if guild is None:
+            return "Not in a server."
+        name = guild.name
+        # Disconnect + wipe playback if we are in this guild's VC first.
+        # RU: Сначала disconnect + wipe playback, если мы в VC этой гильдии.
+        if self._guild_id == guild.id:
+            await self._leave()
+        await guild.leave()
+        return f"Left server {name}."
+
+    def _cmd_commands(self) -> str:
+        """List available `%` chat commands.
+        RU: Список доступных `%`-команд чата.
+        """
+        return "Commands: " + ", ".join(f"`%{name}`" for name in CHAT_COMMAND_NAMES)
 
     def _ensure_play_lock(self) -> asyncio.Lock:
         """Create the play lock on the currently running loop (never at __init__).
@@ -1006,3 +1273,47 @@ def _optional_int(value: str | None) -> int | None:
             value,
         )
         return None
+
+
+def _is_voice_channel(channel: Any) -> bool:
+    """True when *channel* is a discord.VoiceChannel (test seam).
+    RU: True, если *channel* — discord.VoiceChannel (шов для тестов).
+    """
+    return isinstance(channel, discord.VoiceChannel)
+
+
+def parse_chat_command(content: str) -> str | None:
+    """Return the `%` command name (casefold) or None if not a command line.
+    RU: Возвращает имя `%`-команды (casefold) или None, если это не команда.
+
+    Only the first token after the prefix is the command; extra args are ignored in v1.
+    RU: Только первый токен после префикса — команда; лишние args в v1 игнорируются.
+    """
+    text = (content or "").strip()
+    if not text.startswith(CHAT_COMMAND_PREFIX):
+        return None
+    body = text[len(CHAT_COMMAND_PREFIX) :].strip()
+    if not body:
+        return None
+    name = body.split(None, 1)[0].casefold()
+    # Strip accidental punctuation glued to the name (`%skip!` → skip!).
+    # Keep alnum/_ only for the command token.
+    # RU: Срезаем случайную пунктуацию (`%skip!` → skip!); только alnum/_.
+    cleaned = "".join(ch for ch in name if ch.isalnum() or ch == "_")
+    return cleaned or None
+
+
+def _format_mmss(seconds: float | None) -> str:
+    """Format seconds as m:ss; unknown values become `?`.
+    RU: Форматирует секунды как m:ss; неизвестные значения → `?`.
+    """
+    if seconds is None:
+        return "?"
+    try:
+        value = float(seconds)
+    except (TypeError, ValueError):
+        return "?"
+    if value != value or value < 0:
+        return "?"
+    total = int(value)
+    return f"{total // 60}:{total % 60:02d}"

@@ -17,6 +17,7 @@ Source of truth for the short checklist: `docs/HANDOFF.md` §5. This section exp
 - **FFmpeg on PATH** (Discord voice via `discord.FFmpegPCMAudio`)
 - **Discord bot token** in local `.env` as `DISCORD_TOKEN`
   - Bot needs **Connect** + **Speak** in the target voice channel
+  - Enable **Message Content Intent** (privileged) so `%` chat commands work (SOU-18)
   - Invite the bot to your guild; pick guild/channel in the UI (or set `DISCORD_*` defaults)
 
 ### Windows
@@ -380,7 +381,9 @@ IMAGE=ghcr.io/poshelestim/sounddeck:v1.2.0 docker compose up -d
 - **FFmpeg on PATH** (needed for Discord voice playback via `discord.FFmpegPCMAudio`; included in the Docker image)
 - **Discord bot token** in local `.env` as `DISCORD_TOKEN`
   - Bot needs **Connect** + **Speak** in the target voice channel
+  - Enable **Message Content Intent** (privileged) in the Discord Developer Portal so `%` chat commands work (SOU-18)
   - Invite the bot to your guild; pick guild/channel in the UI (or set `DISCORD_*` defaults)
+  - Text commands (any user in a guild text channel the bot can see): `%play` `%skip` `%stop` `%tags` `%random` `%queue` `%reconnect` `%np` `%clear` `%arrive` `%leave` `%commands`
 
 ## Data layout / Расположение данных
 
