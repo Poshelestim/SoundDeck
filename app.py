@@ -551,14 +551,14 @@ def _register_routes(flask_app: Flask) -> None:
 
         Changing the LUFS target alone does not recompute existing track volumes —
         use POST /api/settings/recompute-volumes for that.
-        Auto-fill (``autoFillQueue`` / ``autoFillTags``) controls stall-time refill
-        of an empty pending queue up to the queue max (see SOU-32).
+        Auto-fill (``autoFillQueue`` / ``autoFillTags``) controls refill of an empty
+        pending queue up to one item (see SOU-32 / SOU-64).
         ``autoLoudness`` / ``auto_loudness`` is global for new uploads (SOU-55);
         it is not a per-track or per-upload form field.
         RU: Смена цели LUFS сама по себе не пересчитывает volume существующих треков —
         для этого POST /api/settings/recompute-volumes.
         Автозаполнение (``autoFillQueue`` / ``autoFillTags``) управляет дозаполнением
-        пустой pending-очереди при простое до лимита очереди (SOU-32).
+        пустой pending-очереди до одного элемента (SOU-32 / SOU-64).
         ``autoLoudness`` / ``auto_loudness`` глобален для новых загрузок (SOU-55);
         это не флаг трека и не поле формы загрузки.
         """
