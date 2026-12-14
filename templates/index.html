@@ -16,6 +16,10 @@
       --accent-2: #3db8a0;
       --danger: #e05a5a;
       --ok: #6fbf73;
+      /* Library track row: icon button cell size and name line clamp.
+         RU: Строка трека библиотеки: размер ячейки иконок и число строк названия. */
+      --track-btn-size: 44px;
+      --track-name-lines: 2;
       --shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
       --font-display: "Segoe UI Semibold", "Trebuchet MS", sans-serif;
       --font-body: "Segoe UI", "Trebuchet MS", sans-serif;
@@ -246,6 +250,14 @@
     .item:last-child { border-bottom: none; }
     .item .meta { color: var(--muted); font-size: 0.82rem; margin-top: 3px; }
     .item .name { font-weight: 600; }
+    /* Track name: clamp to N lines (default 2); full name via title tooltip.
+       RU: Название трека: не больше N строк (по умолчанию 2); полное — в title при наведении. */
+    #track-list .item .name {
+      display: -webkit-box;
+      -webkit-line-clamp: var(--track-name-lines, 2);
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
     .item .tags {
       display: flex;
       flex-wrap: wrap;
@@ -389,11 +401,6 @@
       padding: 4px 10px;
       font-size: 0.78rem;
     }
-    .item .tags-empty {
-      margin-top: 6px;
-      color: var(--muted);
-      font-size: 0.78rem;
-    }
 
     /* Multi-select bar + per-row checkbox (SOU-33).
        RU: Панель multi-select + checkbox в строке (SOU-33). */
@@ -460,6 +467,42 @@
       min-width: 3.2rem;
     }
     .actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: end; align-content: start; }
+    /* Library track actions: fixed 2x3 icon grid, right-aligned. Queue list
+       keeps the plain .actions layout — do not style it here.
+       RU: Действия трека: фиксированная сетка 2x3 иконок, прижата к правому краю.
+       Очередь сохраняет обычный layout .actions — сюда её не стилизуем. */
+    #track-list .actions {
+      display: grid;
+      grid-template-columns: repeat(3, var(--track-btn-size));
+      grid-auto-rows: var(--track-btn-size);
+      flex: 0 0 auto;
+    }
+    #track-list .actions button {
+      display: grid;
+      place-items: center;
+      padding: 0;
+      font-size: 1.05rem;
+    }
+    #track-list .actions button svg {
+      width: 18px;
+      height: 18px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    /* Library info column: flex stack so the volume row pins to the row bottom
+       (grid cells stretch to the actions column height).
+       RU: Информационная колонка: flex-стопка, чтобы громкость прижалась к нижней границе строки. */
+    #track-list .item-info {
+      display: flex;
+      flex-direction: column;
+    }
+    #track-list .item-info .volume-row {
+      margin-top: auto;
+      padding-top: 8px;
+    }
 
     .now {
       margin-bottom: 12px;
@@ -525,6 +568,21 @@
       color: var(--muted);
       line-height: 1.45;
       word-break: break-word;
+    }
+    /* Track info modal: read-only plain-text dump of all API fields.
+       RU: Модалка «Информация»: read-only plain-text со всеми полями трека из API. */
+    .modal .info-pre {
+      margin: 0;
+      padding: 10px 12px;
+      background: rgba(0, 0, 0, 0.28);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      font-size: 0.8rem;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 55vh;
+      overflow: auto;
     }
     .modal .row { margin-top: 12px; justify-content: end; }
 
@@ -749,6 +807,18 @@
     </div>
   </div>
 
+  <!-- Track info modal: read-only plain-text dump of all API fields.
+       RU: Модалка «Информация о треке»: read-only plain-text со всеми полями из API. -->
+  <div id="info-modal" class="modal-backdrop" aria-hidden="true">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="info-modal-title">
+      <h3 id="info-modal-title">Информация о треке</h3>
+      <pre id="info-modal-body" class="info-pre"></pre>
+      <div class="row">
+        <button id="info-modal-close" class="ghost" type="button">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Confirm message box (track delete); window.confirm is often blocked / inconsistent.
        RU: Message box подтверждения (удаление трека); window.confirm часто блокируется / нестабилен. -->
   <div id="confirm-modal" class="modal-backdrop" aria-hidden="true">
@@ -784,6 +854,9 @@
     const confirmModalMessage = document.getElementById("confirm-modal-message");
     const confirmModalCancel = document.getElementById("confirm-modal-cancel");
     const confirmModalOk = document.getElementById("confirm-modal-ok");
+    const infoModal = document.getElementById("info-modal");
+    const infoModalBody = document.getElementById("info-modal-body");
+    const infoModalClose = document.getElementById("info-modal-close");
 
     let guildsCache = [];
     let tracksCache = [];
@@ -950,6 +1023,44 @@
       } else if (e.key === "Enter") {
         e.preventDefault();
         closeConfirmModal(true);
+      }
+    });
+
+    /** Open the read-only track info modal with all API fields as plain text.
+        RU: Открыть read-only модалку «Информация»: все поля трека из API plain-text. */
+    function openInfoModal(track) {
+      const fields = [
+        ["id", track.id],
+        ["index", track.index],
+        ["originalName", track.originalName],
+        ["nickname", track.nickname],
+        ["title", track.title],
+        ["tags", Array.isArray(track.tags) && track.tags.length ? track.tags.join(", ") : null],
+        ["volume", track.volume != null ? `${track.volume} (${Math.round(track.volume * 100)}%)` : null],
+        ["filename", track.filename],
+        ["url", track.url],
+        ["path", track.path],
+        ["createdAt", track.createdAt],
+        ["contentHash", track.contentHash],
+      ];
+      infoModalBody.textContent = fields.map(([k, v]) => `${k}: ${v ?? "—"}`).join("\n");
+      infoModal.classList.add("open");
+      infoModal.setAttribute("aria-hidden", "false");
+      setTimeout(() => infoModalClose.focus(), 0);
+    }
+    /** Close the track info modal. RU: Закрыть модалку «Информация». */
+    function closeInfoModal() {
+      infoModal.classList.remove("open");
+      infoModal.setAttribute("aria-hidden", "true");
+    }
+    infoModalClose.addEventListener("click", closeInfoModal);
+    infoModal.addEventListener("click", (e) => {
+      if (e.target === infoModal) closeInfoModal();
+    });
+    infoModal.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeInfoModal();
       }
     });
 
@@ -1337,7 +1448,7 @@
         const tags = Array.isArray(t.tags) ? t.tags : [];
         const tagsHtml = tags.length
           ? `<div class="tags">${tags.map(tag => `<span class="tag-chip">${escapeHtml(tag)}</span>`).join("")}</div>`
-          : `<div class="tags-empty">Без тегов</div>`;
+          : "";
         // Volume stored as 0.0–2.0; slider uses percent 0–200.
         // RU: Громкость хранится как 0.0–2.0; слайдер в процентах 0–200.
         const volumePct = Math.round(clampVolume(t.volume) * 100);
@@ -1349,9 +1460,8 @@
           <div class="item-select">
             <input type="checkbox" data-act="select" aria-label="Select track" ${selected ? "checked" : ""}>
           </div>
-          <div>
+          <div class="item-info">
             <div class="name">${escapeHtml(t.nickname || t.title)}</div>
-            <div class="meta">#${t.index} · ${escapeHtml(t.originalName)} · id ${escapeHtml(t.id.slice(0, 8))}…</div>
             ${tagsHtml}
             <div class="volume-row">
               <label for="vol-${escapeHtml(t.id)}">Громкость</label>
@@ -1360,11 +1470,12 @@
             </div>
           </div>
           <div class="actions">
-            <button type="button" data-act="preview">▶</button>
-            <button type="button" data-act="queue" class="primary">В очередь</button>
-            <button type="button" data-act="rename">Rename</button>
-            <button type="button" data-act="tags">Tags</button>
-            <button type="button" data-act="delete" class="danger">Delete</button>
+            <button type="button" data-act="preview" title="Прослушать" aria-label="Прослушать">▶</button>
+            <button type="button" data-act="queue" class="primary" title="В очередь" aria-label="В очередь"><svg viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
+            <button type="button" data-act="info" title="Информация" aria-label="Информация"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></button>
+            <button type="button" data-act="rename" title="Переименовать" aria-label="Переименовать"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg></button>
+            <button type="button" data-act="tags" title="Теги" aria-label="Теги"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg></button>
+            <button type="button" data-act="delete" class="danger" title="Удалить" aria-label="Удалить"><svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg></button>
           </div>`;
         const selectBox = li.querySelector('[data-act="select"]');
         selectBox.onchange = () => {
@@ -1405,6 +1516,7 @@
           previewTitle.textContent = t.nickname || t.title;
           preview.play().catch(() => {});
         };
+        li.querySelector('[data-act="info"]').onclick = () => openInfoModal(t);
         li.querySelector('[data-act="queue"]').onclick = async () => {
           // Pending queue capped (default 15); full → API 409 «Очередь заполнена…» toast.
           // RU: Лимит pending (по умолчанию 15); полная → тост API 409 «Очередь заполнена…».
@@ -1473,6 +1585,12 @@
           } catch (e) { toast(e.message, true); }
         };
         trackList.appendChild(li);
+        // Full-name tooltip only when the line clamp actually truncated the name.
+        // RU: Тултип с полным названием — только если кломп реально обрезал строку.
+        const nameEl = li.querySelector(".name");
+        if (nameEl && nameEl.scrollHeight > nameEl.clientHeight) {
+          nameEl.title = t.nickname || t.title;
+        }
       }
       updateSelectionBar();
     }

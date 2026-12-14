@@ -46,6 +46,8 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 
 **UI note:** ▶ next to a track = **browser preview**; Discord playback goes through **«В очередь»** (enqueue) / batch enqueue / **«Случайный»**, not the preview button.
 
+**Tracks row (icons 3×2):** the five text buttons are now a fixed **3-col × 2-row icon grid** (`--track-btn-size`, right-aligned) — row 1: ▶ preview, **+** enqueue (primary), **ⓘ info**; row 2: pencil rename, tag, trash delete (danger); labels are Russian hover tooltips (`title`/`aria-label`). Track name is clamped to **`--track-name-lines` (default 2)** lines; the full name appears in the `title` tooltip **only when the clamp actually truncated** (checked via `scrollHeight > clientHeight` after render); the `#index · filename · id` meta line is no longer rendered; the tags field is hidden entirely when a track has no tags (no «Без тегов» placeholder); the volume row is pinned to the bottom of the row (flex column + `margin-top: auto`). **ⓘ** opens a read-only plain-text modal with all track API fields (`to_dict`); no extra request (data already in the page cache). Queue list keeps the old `.actions` flex layout (CSS scoped to `#track-list`).
+
 **UI pagination (SOU-54):** library page size **Все / All** omits `page`/`limit` (full filtered list); **25 / 50 / 100** sends both (API max **100**). Filter, sort, and page-size changes reset to page **1**. Multi-select / batch actions apply to the **loaded page** only. Details: [`docs/API.md`](API.md).
 
 ---
@@ -64,7 +66,7 @@ Test inventory: Cursor Project store `docs/sounddeck-test-inventory.md` (not in 
 | `bot.py` | DiscordBotService: join/play/skip/stop, auto-leave empty VC, volume via PCM transform, duration probe at play, `_schedule_pump` coalesce, `release_current_for_delete`, `_ensure_opus`, FFmpeg `-nostdin`/`-vn` |
 | `loudness.py` | FFmpeg loudnorm / LUFS helpers; global upload autoLoudness (settings); batch recompute |
 | `media_duration.py` | ffprobe duration probe for now-playing elapsed/total |
-| `templates/index.html` | UI: library filter/sort chips, page size + prev/next (SOU-54), multi-select, volume/LUFS, random, queue, askText modal, ▶ preview vs «В очередь», now-playing time |
+| `templates/index.html` | UI: library filter/sort chips, page size + prev/next (SOU-54), multi-select, volume/LUFS, random, queue, askText modal, tracks row icon grid 2×3 + name clamp + info modal, ▶ preview vs «В очередь», now-playing time |
 | `tests/` | `test_api`, `test_bot`, `test_queue_service`, `test_sound_manager`, `test_loudness`, `test_media_duration`, `test_four_bugs`, `test_ui_tags_modal` |
 | `pyproject.toml`, `uv.lock`, `.env.example`, `README.md` | deps (`davey>=0.1.7,<0.2`) + pytest/ruff config / docs |
 | `data/` | Default local SQLite + uploads + backgrounds (SOU-47); Compose mounts `./data` → `/data` |
