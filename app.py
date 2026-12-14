@@ -28,6 +28,7 @@ from sound_manager import (
     is_upload_unlimited,
     resolve_max_upload_bytes,
 )
+from url_download import ingest_url_as_track, scrub_incomplete_downloads
 from version_info import resolve_version
 
 load_dotenv()
@@ -150,6 +151,9 @@ def create_app(
         db_path=DB_PATH,
         max_upload_bytes=max_upload_bytes,
     )
+    # Drop .ytdlp-* dirs left by a hard kill mid link-download (video must not remain).
+    # RU: Убираем каталоги .ytdlp-* после hard kill посреди скачивания (видео не оставляем).
+    scrub_incomplete_downloads(UPLOAD_DIR)
     queue = QueueService()
     bot = DiscordBotService(queue=queue, sounds=sounds)
 
@@ -495,6 +499,50 @@ def _register_routes(flask_app: Flask) -> None:
         tags = _parse_tags(request.form.get("tags", ""))
         track = sounds.add_track(
             file,
+            nickname=nickname,
+            tags=tags,
+        )
+        return jsonify({"ok": True, "track": track}), 201
+
+    @flask_app.post("/api/tracks/from-url")
+    def api_add_track_from_url():
+        """Download audio from an http(s) link and register it like an upload (SOU-27).
+        RU: Скачивает аудио по http(s)-ссылке и регистрирует его как загрузку (SOU-27).
+
+        JSON body: ``url`` (required), optional ``nickname``, optional ``tags``
+        (list or comma string — same parser as upload). yt-dlp runs with ``-x``
+        (extract audio only, ``--audio-format mp3``, ``--no-keep-video``). The
+        extracted file goes through ``SoundManager.add_track``: library row,
+        tags, loudness, SHA-256 content hash, allow-listed extension, and
+        ``uploads/<uuid>.mp3``. The temp dir and any video file are deleted.
+
+        Same disk guard as ``POST /api/tracks`` (507 ``insufficient_disk``).
+        Duplicate bytes → 409 ``duplicate_track``. Over-long / over-size /
+        timeout / site failure / no audio → JSON ``error`` in Russian.
+        This route does not accept a local video file (that is a separate feature).
+        RU: JSON: ``url`` (обязателен), необязательные ``nickname`` и ``tags``
+        (список или строка через запятую — тот же парсер, что у загрузки).
+        yt-dlp с ``-x`` (только аудио, ``--audio-format mp3``, ``--no-keep-video``).
+        Файл идёт через ``SoundManager.add_track``: строка библиотеки, теги,
+        громкость, SHA-256, allow-list расширение и ``uploads/<uuid>.mp3``.
+        Временный каталог и видео удаляются.
+
+        Тот же disk guard, что у ``POST /api/tracks`` (507 ``insufficient_disk``).
+        Те же байты → 409 ``duplicate_track``. Слишком длинное / большое /
+        таймаут / сбой сайта / нет аудио → JSON ``error`` на русском.
+        Локальный видеофайл этот маршрут не принимает (это отдельная фича).
+        """
+        disk = _disk_usage_payload()
+        if not disk["uploadAllowed"]:
+            return _insufficient_disk_response(disk)
+
+        data = request.get_json(silent=True) or {}
+        raw_nick = data.get("nickname")
+        nickname = None if raw_nick is None else str(raw_nick)
+        tags = _parse_tags(data.get("tags", ""))
+        track = ingest_url_as_track(
+            sounds,
+            str(data.get("url") or ""),
             nickname=nickname,
             tags=tags,
         )

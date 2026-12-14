@@ -79,6 +79,38 @@ Success: **201** `{"ok": true, "track": {...}}`.
 
 **Loudness (SOU-55):** when the global `autoLoudness` setting is on (`GET`/`PATCH /api/settings`, default **on**), upload measures FFmpeg loudnorm `input_i` and sets `track.volume` toward the global target LUFS **without re-encoding**. Per-upload multipart `autoLoudness` / `auto_loudness` fields are **ignored**.
 
+### `POST /api/tracks/from-url` (SOU-27)
+
+Download audio from an **http(s)** link (YouTube and other sites yt-dlp supports) and register it the same way as `POST /api/tracks`. This route does **not** accept a local video file.
+
+JSON body:
+
+| Field | Notes |
+|-------|--------|
+| `url` | Required. `http` or `https` with a host. Other schemes (`file:`, `ftp:`) → **400** `invalid_url` |
+| `nickname` | Optional. Empty → title of the extracted file |
+| `tags` | Optional. List or comma string (same parser as upload) |
+
+The server runs `yt-dlp -x` (extract audio only) with `--audio-format mp3` and `--no-keep-video`. Any intermediate video stays in a temporary `uploads/.ytdlp-*` directory and is deleted before the response. The mp3 is then passed through `SoundManager.add_track`.
+
+**Stored the same way as a file upload:** SQLite library row (`originalName`, `nickname`, `tags`, `volume`, `contentHash`) and one file `data/uploads/<uuid>.mp3`. SHA-256 duplicate detection, global `autoLoudness`, and the 1 GiB disk guard all apply. The difference from a multipart upload is only the source: the bytes are the extracted audio (always `.mp3`), not the original upload container, and the video file is not kept.
+
+| Condition | HTTP | `code` |
+|-----------|------|--------|
+| Free space on uploads volume &lt; **1 GiB** | **507** | `insufficient_disk` |
+| Same audio bytes already in the library | **409** | `duplicate_track` |
+| URL missing / not http(s) | **400** | `invalid_url` |
+| Known duration over the cap, or probed duration over the cap | **400** | `duration_exceeded` |
+| Download or extracted file over the byte cap | **400** | `download_too_large` |
+| Site error (yt-dlp failed) | **400** | `download_failed` |
+| Page has no audio | **400** | `no_audio` |
+| yt-dlp ran longer than the timeout | **408** | `download_timeout` |
+| FFmpeg/ffprobe missing, or yt-dlp not installed | **503** | `extractor_unavailable` / `downloader_unavailable` |
+
+`error` is Russian (the UI toast shows it as-is). Caps and env knobs: [`CONSTANTS.md`](CONSTANTS.md) (`SOUNDDECK_URL_MAX_BYTES`, `SOUNDDECK_URL_MAX_DURATION_SECONDS`, `SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS`). When `SOUNDDECK_MAX_UPLOAD_BYTES` is a positive cap, the link download uses the smaller of that cap and the URL cap.
+
+Success: **201** `{"ok": true, "track": {...}}` — same `track` object as `POST /api/tracks`.
+
 ### `POST /api/tracks/bulk-tags` (SOU-33)
 
 Bulk add or replace tags on many library tracks (multi-select).
@@ -249,6 +281,7 @@ Prefer `python scripts/run_watchdog.py` or Compose (`SOUNDDECK_WATCHDOG=1` + `re
 | Formats | `.mp3` `.wav` `.flac` `.m4a` `.ogg` `.opus` | `ALLOWED_EXTENSIONS` |
 | Free disk before upload | ≥ **1 GiB** | Fixed `MIN_UPLOAD_FREE_BYTES` → `507` `insufficient_disk` |
 | Duplicate audio | SHA-256 | `409` `duplicate_track` |
+| Link download (yt-dlp `-x`) | **15 min**, **50 MiB**, **120 s** | `POST /api/tracks/from-url`. Audio only; video is not kept. Env: `SOUNDDECK_URL_MAX_DURATION_SECONDS`, `SOUNDDECK_URL_MAX_BYTES`, `SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS`. A positive `SOUNDDECK_MAX_UPLOAD_BYTES` can only shrink the byte cap |
 | Pending queue | **15** | `409` `queue_full` |
 
 See also README **Hard limits** and [`docs/CONSTANTS.md`](CONSTANTS.md) (symbol / env / HTTP notes).

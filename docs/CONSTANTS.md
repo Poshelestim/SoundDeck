@@ -94,6 +94,47 @@ SOUNDDECK_VERSION=1.0.0+local  # local override
 
 ---
 
+## URL download / Загрузка по ссылке (SOU-27)
+
+`POST /api/tracks/from-url` runs yt-dlp with `-x` (audio only, `--audio-format mp3`, `--no-keep-video`) and registers the mp3 through the same `SoundManager.add_track` path as a file upload. These knobs cap the link; they do not change multipart uploads.
+
+`POST /api/tracks/from-url` запускает yt-dlp с `-x` (только аудио, `--audio-format mp3`, `--no-keep-video`) и регистрирует mp3 тем же `SoundManager.add_track`, что и загрузка файла. Эти рычаги ограничивают ссылку; multipart-загрузки они не меняют.
+
+### `SOUNDDECK_URL_MAX_BYTES`
+
+| | |
+|--|--|
+| **Kind** | Env var (`ENV_URL_MAX_BYTES`) |
+| **Default** | `52428800` (**50 MiB**) |
+| **Defined** | `url_download.resolve_url_max_bytes()` |
+| **Override** | Env before the request (read per download). Restart not required |
+
+**Parse rules / Правила:** positive integer → byte cap. Missing / empty / `0` / negative / non-integer (including `-1`) → default 50 MiB. This cap is **never** unlimited. If `SOUNDDECK_MAX_UPLOAD_BYTES` is a positive cap smaller than this, the download uses the smaller value so `add_track` can accept the file.
+
+### `SOUNDDECK_URL_MAX_DURATION_SECONDS`
+
+| | |
+|--|--|
+| **Kind** | Env var (`ENV_URL_MAX_DURATION_SECONDS`) |
+| **Default** | `900` (**15 minutes**) |
+| **Defined** | `url_download.resolve_url_max_duration_seconds()` |
+| **Override** | Env before the request. Restart not required |
+
+**Parse rules / Правила:** positive integer, clamped to **1…7200** (2 hours). Missing / empty / non-integer / non-positive → 900. yt-dlp `--match-filters "duration <=? N"` rejects a known duration over the cap and still allows a missing duration; a post-download probe (when ffprobe is available) rejects audio longer than the cap plus 1 second.
+
+### `SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS`
+
+| | |
+|--|--|
+| **Kind** | Env var (`ENV_URL_TIMEOUT_SECONDS`) |
+| **Default** | `120` |
+| **Defined** | `url_download.resolve_url_timeout_seconds()` |
+| **Override** | Env before the request. Restart not required |
+
+**Parse rules / Правила:** positive integer, clamped to **5…600** seconds. Missing / empty / non-integer / non-positive → 120. The yt-dlp process is killed on timeout → **408** `download_timeout`.
+
+---
+
 ## Quick map / Краткая карта
 
 | Symbol / env | Default | Where | Runtime override | Typical HTTP |
@@ -102,3 +143,6 @@ SOUNDDECK_VERSION=1.0.0+local  # local override
 | `SOUNDDECK_VERSION` | package → git SHA → `unknown` | `version_info.py` + UI/API | Env | `GET /api/settings` → `version` |
 | `MIN_UPLOAD_FREE_BYTES` | 1 GiB | `app.py` | — | **507** `insufficient_disk` |
 | `ALLOWED_EXTENSIONS` | `.mp3` `.wav` `.flac` `.m4a` `.ogg` `.opus` | `sound_manager.py` | — | **400** |
+| `SOUNDDECK_URL_MAX_BYTES` | 50 MiB | `url_download.py` | Env | **400** `download_too_large` |
+| `SOUNDDECK_URL_MAX_DURATION_SECONDS` | 900 | `url_download.py` | Env | **400** `duration_exceeded` |
+| `SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS` | 120 | `url_download.py` | Env | **408** `download_timeout` |

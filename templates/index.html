@@ -625,7 +625,13 @@
         <form id="upload-form" class="upload">
           <div class="field">
             <label for="file">Аудиофайл (.mp3 .wav .flac .m4a .ogg .opus)</label>
-            <input id="file" name="file" type="file" accept=".mp3,.wav,.flac,.m4a,.ogg,.opus,audio/*" required>
+            <input id="file" name="file" type="file" accept=".mp3,.wav,.flac,.m4a,.ogg,.opus,audio/*">
+          </div>
+          <!-- Link ingest (SOU-27): yt-dlp -x, audio only; same nickname/tags as a file upload.
+               RU: Загрузка по ссылке (SOU-27): yt-dlp -x, только аудио; те же никнейм/теги, что у файла. -->
+          <div class="field">
+            <label for="source-url">Или ссылка (YouTube и другие сайты)</label>
+            <input id="source-url" name="sourceUrl" type="url" inputmode="url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off">
           </div>
           <div class="field">
             <label for="nickname">Никнейм (необязательно)</label>
@@ -1122,6 +1128,14 @@
       }
       uploadProgress.hidden = false;
       uploadProgress.classList.add("active");
+      if (state.phase === "download") {
+        // Link ingest has no byte total; keep the bar moving until the JSON returns.
+        // RU: У загрузки по ссылке нет total байтов; полоса крутится, пока не придёт JSON.
+        uploadProgressBar.classList.add("indeterminate");
+        uploadProgressBar.style.width = "35%";
+        uploadProgressLabel.textContent = "Скачивание…";
+        return;
+      }
       if (state.phase === "processing" || state.indeterminate) {
         // Processing, or upload without a computable total (FormData quirk).
         // RU: Обработка, либо загрузка без вычислимого total (особенность FormData).
@@ -2071,15 +2085,44 @@
     // RU: Создание загрузкой; дубль контента (SHA-256) → API 409 RU-ошибка → error-тост.
     document.getElementById("upload-form").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const fd = new FormData(e.target);
+      const fileInput = document.getElementById("file");
+      const urlInput = document.getElementById("source-url");
+      const hasFile = !!(fileInput && fileInput.files && fileInput.files.length);
+      const sourceUrl = (urlInput && urlInput.value || "").trim();
+      // One source: a local audio file, or a link. Not both, not neither.
+      // RU: Один источник: локальный аудиофайл или ссылка. Не оба и не ни одного.
+      if (!hasFile && !sourceUrl) {
+        toast("Выберите файл или вставьте ссылку", true);
+        return;
+      }
+      if (hasFile && sourceUrl) {
+        toast("Укажите файл или ссылку — не оба сразу", true);
+        return;
+      }
       // Loudness uses global settings.autoLoudness (SOU-55) — not a form field.
       // RU: Громкость из глобального settings.autoLoudness (SOU-55) — не поле формы.
       if (uploadSubmitBtn) uploadSubmitBtn.disabled = true;
-      setUploadProgress({ phase: "upload", ratio: 0 });
       try {
-        // XHR (not fetch): need upload.onprogress for byte %; then processing until JSON.
-        // RU: XHR (не fetch): нужен upload.onprogress для % байтов; затем обработка до JSON.
-        await uploadTrackWithProgress(fd, { onProgress: setUploadProgress });
+        if (sourceUrl) {
+          // POST /api/tracks/from-url: server runs yt-dlp -x and registers like an upload.
+          // RU: POST /api/tracks/from-url: сервер запускает yt-dlp -x и регистрирует как загрузку.
+          setUploadProgress({ phase: "download" });
+          await api("/api/tracks/from-url", {
+            method: "POST",
+            body: JSON.stringify({
+              url: sourceUrl,
+              nickname: uploadNicknameInput ? uploadNicknameInput.value : "",
+              tags: uploadTagsInput ? uploadTagsInput.value : "",
+            }),
+          });
+        } else {
+          const fd = new FormData(e.target);
+          fd.delete("sourceUrl");
+          setUploadProgress({ phase: "upload", ratio: 0 });
+          // XHR (not fetch): need upload.onprogress for byte %; then processing until JSON.
+          // RU: XHR (не fetch): нужен upload.onprogress для % байтов; затем обработка до JSON.
+          await uploadTrackWithProgress(fd, { onProgress: setUploadProgress });
+        }
         e.target.reset();
         // Clear suggestions after a successful upload (form reset alone leaves stale chips).
         // RU: Сбрасываем подсказки после успешной загрузки (один reset оставляет старые чипы).

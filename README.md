@@ -378,7 +378,8 @@ IMAGE=ghcr.io/poshelestim/sounddeck:v1.2.0 docker compose up -d
 ## Requirements
 
 - **Python 3.10+** (Docker image runs **3.14**)
-- **FFmpeg on PATH** (needed for Discord voice playback via `discord.FFmpegPCMAudio`; included in the Docker image)
+- **FFmpeg on PATH** (needed for Discord voice playback via `discord.FFmpegPCMAudio`, and for link → audio extract; included in the Docker image)
+- **yt-dlp** (Python dependency) for `POST /api/tracks/from-url`: audio only (`-x`); the video file is not kept
 - **Discord bot token** in local `.env` as `DISCORD_TOKEN`
   - Bot needs **Connect** + **Speak** in the target voice channel
   - Enable **Message Content Intent** (privileged) in the Discord Developer Portal so `%` chat commands work (SOU-18)
@@ -419,6 +420,7 @@ Highlights / кратко:
 | Tracks list | `GET /api/tracks` — optional `page`/`limit` (omit both → full list); always `total`; UI: Все / 25 / 50 / 100 + prev/next |
 | Suggest tags | `GET /api/tracks/suggest-tags?filename=&nickname=` — advisory existing-tag matches |
 | Upload | `POST /api/tracks` — disk guard **507** `insufficient_disk`; duplicate SHA-256 **409** `duplicate_track`; loudness follows global `autoLoudness` |
+| Link → audio | `POST /api/tracks/from-url` — yt-dlp `-x` (YouTube and other sites), then the same library row as an upload (`uploads/<uuid>.mp3`). Video is not kept. Caps: 15 min / 50 MiB / 120 s |
 | Multi-select | `POST /api/queue/batch`, `POST /api/tracks/bulk-tags` (`mode`: `add`\|`replace`) |
 | Disk | `GET /api/disk` — free/total on uploads volume + `uploadAllowed` |
 | Settings | `GET`·`PATCH /api/settings` — LUFS, background rotate, autoplay (`autoFillQueue`), **`autoLoudness`** (default on); `GET` also returns top-level **`version`** (SOU-68) |
@@ -439,6 +441,7 @@ Operator-facing caps enforced in code (not every constant — the ones that chan
 | Audio formats | `.mp3` `.wav` `.flac` `.m4a` `.ogg` `.opus` | Allow-list only (`ALLOWED_EXTENSIONS`) |
 | Free disk before upload | **≥ 1 GiB** free on uploads volume | POST `/api/tracks` → `507` `insufficient_disk` |
 | Duplicate audio | SHA-256 `content_hash` | Same bytes → `409` `duplicate_track` (no second copy) |
+| Link download | **15 min**, **50 MiB**, **120 s** | `POST /api/tracks/from-url`. yt-dlp `-x` → mp3 registered like an upload. Env `SOUNDDECK_URL_MAX_DURATION_SECONDS`, `SOUNDDECK_URL_MAX_BYTES`, `SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS`. A positive upload byte cap shrinks the link cap |
 | Pending queue | **15** | Now-playing excluded; full → `409` `queue_full` |
 | Track volume | **0–200%** (`0.0–2.0`) | Browser preview HTML audio capped at 100% |
 | Target LUFS | **−16** default; clamp **−50…0** | `GET`·`PATCH /api/settings` (`targetLufs`) |
