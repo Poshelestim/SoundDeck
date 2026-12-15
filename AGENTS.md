@@ -79,3 +79,4 @@ def clamp_target_lufs(value: float) -> float:
 
   Prefer the standard commit trailer as well: `Co-Authored-By: <agent> (<exact model>) <agent-email-or-empty@local>`.
 - **Preserve AI disclosure when rewriting history:** `git rebase` / `git rebase -i` (squash, reword), `git reset` + recommit, and `git commit --amend` must keep the `Co-Authored-By` trailer (and the PR description disclosure) intact — never drop it when squashing or rewording commits.
+- **UI screenshot (required):** when a pull request changes the UI (`templates/`, CSS, or anything a user sees), include a screenshot of the change or the feature. Capture the live app at http://127.0.0.1:5000 and put the image in the PR. If the app cannot be started, say so in the PR instead of a fake screenshot. How to capture it: `.cursor/skills/ui-proof-to-library/SKILL.md`.
