@@ -510,11 +510,13 @@ def _register_routes(flask_app: Flask) -> None:
         RU: Скачивает аудио по http(s)-ссылке и регистрирует его как загрузку (SOU-27).
 
         JSON body: ``url`` (required), optional ``nickname``, optional ``tags``
-        (list or comma string — same parser as upload). yt-dlp runs with ``-x``
-        (extract audio only, ``--audio-format mp3``, ``--no-keep-video``). The
-        extracted file goes through ``SoundManager.add_track``: library row,
-        tags, loudness, SHA-256 content hash, allow-listed extension, and
-        ``uploads/<uuid>.mp3``. The temp dir and any video file are deleted.
+        (list or comma string — same parser as upload). yt-dlp downloads the
+        best audio (no mp3 transcode). Opus is stored as ``.opus`` and AAC as
+        ``.m4a`` (stream copy when a remux is enough); any other codec is
+        encoded to Opus. The file goes through ``SoundManager.add_track``:
+        library row, tags, loudness, SHA-256 content hash, allow-listed
+        extension, and ``uploads/<uuid>.opus`` or ``uploads/<uuid>.m4a``.
+        The temp dir and any video file are deleted.
 
         Same disk guard as ``POST /api/tracks`` (507 ``insufficient_disk``).
         Duplicate bytes → 409 ``duplicate_track``. Over-long / over-size /
@@ -522,9 +524,11 @@ def _register_routes(flask_app: Flask) -> None:
         This route does not accept a local video file (that is a separate feature).
         RU: JSON: ``url`` (обязателен), необязательные ``nickname`` и ``tags``
         (список или строка через запятую — тот же парсер, что у загрузки).
-        yt-dlp с ``-x`` (только аудио, ``--audio-format mp3``, ``--no-keep-video``).
-        Файл идёт через ``SoundManager.add_track``: строка библиотеки, теги,
-        громкость, SHA-256, allow-list расширение и ``uploads/<uuid>.mp3``.
+        yt-dlp скачивает лучшее аудио (без перекодирования в mp3). Opus
+        хранится как ``.opus``, AAC — как ``.m4a`` (copy потока, если хватает
+        remux); иной кодек кодируется в Opus. Файл идёт через
+        ``SoundManager.add_track``: строка библиотеки, теги, громкость, SHA-256,
+        allow-list расширение и ``uploads/<uuid>.opus`` или ``uploads/<uuid>.m4a``.
         Временный каталог и видео удаляются.
 
         Тот же disk guard, что у ``POST /api/tracks`` (507 ``insufficient_disk``).

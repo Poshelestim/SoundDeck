@@ -96,9 +96,9 @@ SOUNDDECK_VERSION=1.0.0+local  # local override
 
 ## URL download / Загрузка по ссылке (SOU-27)
 
-`POST /api/tracks/from-url` runs yt-dlp with `-x` (audio only, `--audio-format mp3`, `--no-keep-video`) and registers the mp3 through the same `SoundManager.add_track` path as a file upload. These knobs cap the link; they do not change multipart uploads.
+`POST /api/tracks/from-url` downloads the best audio with yt-dlp (`-f bestaudio/best`, no mp3 transcode) and registers `.opus` or `.m4a` through the same `SoundManager.add_track` path as a file upload. Opus and AAC are stream-copied when a remux is enough; any other codec is encoded to Opus. Video is not kept. These knobs cap the link; they do not change multipart uploads.
 
-`POST /api/tracks/from-url` запускает yt-dlp с `-x` (только аудио, `--audio-format mp3`, `--no-keep-video`) и регистрирует mp3 тем же `SoundManager.add_track`, что и загрузка файла. Эти рычаги ограничивают ссылку; multipart-загрузки они не меняют.
+`POST /api/tracks/from-url` скачивает лучшее аудио через yt-dlp (`-f bestaudio/best`, без перекодирования в mp3) и регистрирует `.opus` или `.m4a` тем же `SoundManager.add_track`, что и загрузка файла. Opus и AAC копируются потоком, если хватает remux; иной кодек кодируется в Opus. Видео не хранится. Эти рычаги ограничивают ссылку; multipart-загрузки они не меняют.
 
 ### `SOUNDDECK_URL_MAX_BYTES`
 
