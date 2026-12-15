@@ -91,9 +91,9 @@ JSON body:
 | `nickname` | Optional. Empty → title of the extracted file |
 | `tags` | Optional. List or comma string (same parser as upload) |
 
-The server runs `yt-dlp -x` (extract audio only) with `--audio-format mp3` and `--no-keep-video`. Any intermediate video stays in a temporary `uploads/.ytdlp-*` directory and is deleted before the response. The mp3 is then passed through `SoundManager.add_track`.
+The server downloads the best audio with yt-dlp (`-f bestaudio/best`, `--no-keep-video`) and does not transcode it to mp3. Opus is stored as `.opus` and AAC/M4A as `.m4a`, remuxed with stream copy when the container is different. Any other codec is encoded to Opus. Video is dropped. The temporary `uploads/.ytdlp-*` directory is deleted before the response and again on startup. The audio file is then passed through `SoundManager.add_track`.
 
-**Stored the same way as a file upload:** SQLite library row (`originalName`, `nickname`, `tags`, `volume`, `contentHash`) and one file `data/uploads/<uuid>.mp3`. SHA-256 duplicate detection, global `autoLoudness`, and the 1 GiB disk guard all apply. The difference from a multipart upload is only the source: the bytes are the extracted audio (always `.mp3`), not the original upload container, and the video file is not kept.
+**Stored the same way as a file upload:** SQLite library row (`originalName` is the extracted title plus `.opus` or `.m4a`, `nickname` is the form value or that title, `tags`, `volume`, `contentHash`) and one file `data/uploads/<uuid>.opus` or `data/uploads/<uuid>.m4a`. SHA-256 duplicate detection, global `autoLoudness`, and the 1 GiB disk guard all apply. The video file is not kept.
 
 | Condition | HTTP | `code` |
 |-----------|------|--------|
@@ -281,7 +281,7 @@ Prefer `python scripts/run_watchdog.py` or Compose (`SOUNDDECK_WATCHDOG=1` + `re
 | Formats | `.mp3` `.wav` `.flac` `.m4a` `.ogg` `.opus` | `ALLOWED_EXTENSIONS` |
 | Free disk before upload | ≥ **1 GiB** | Fixed `MIN_UPLOAD_FREE_BYTES` → `507` `insufficient_disk` |
 | Duplicate audio | SHA-256 | `409` `duplicate_track` |
-| Link download (yt-dlp `-x`) | **15 min**, **50 MiB**, **120 s** | `POST /api/tracks/from-url`. Audio only; video is not kept. Env: `SOUNDDECK_URL_MAX_DURATION_SECONDS`, `SOUNDDECK_URL_MAX_BYTES`, `SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS`. A positive `SOUNDDECK_MAX_UPLOAD_BYTES` can only shrink the byte cap |
+| Link download (yt-dlp best audio) | **15 min**, **50 MiB**, **120 s** | `POST /api/tracks/from-url`. Opus → `.opus`, AAC → `.m4a` (stream copy when possible), otherwise encode to Opus. Video is not kept. Env: `SOUNDDECK_URL_MAX_DURATION_SECONDS`, `SOUNDDECK_URL_MAX_BYTES`, `SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS`. A positive `SOUNDDECK_MAX_UPLOAD_BYTES` can only shrink the byte cap |
 | Pending queue | **15** | `409` `queue_full` |
 
 See also README **Hard limits** and [`docs/CONSTANTS.md`](CONSTANTS.md) (symbol / env / HTTP notes).

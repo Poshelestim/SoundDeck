@@ -627,8 +627,8 @@
             <label for="file">Аудиофайл (.mp3 .wav .flac .m4a .ogg .opus)</label>
             <input id="file" name="file" type="file" accept=".mp3,.wav,.flac,.m4a,.ogg,.opus,audio/*">
           </div>
-          <!-- Link ingest (SOU-27): yt-dlp -x, audio only; same nickname/tags as a file upload.
-               RU: Загрузка по ссылке (SOU-27): yt-dlp -x, только аудио; те же никнейм/теги, что у файла. -->
+          <!-- Link ingest (SOU-27): best audio as .opus or .m4a (copy/remux), else Opus; video is not kept.
+               RU: Загрузка по ссылке (SOU-27): лучшее аудио как .opus или .m4a (copy/remux), иначе Opus; видео не хранится. -->
           <div class="field">
             <label for="source-url">Или ссылка (YouTube и другие сайты)</label>
             <input id="source-url" name="sourceUrl" type="url" inputmode="url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off">
@@ -2104,8 +2104,8 @@
       if (uploadSubmitBtn) uploadSubmitBtn.disabled = true;
       try {
         if (sourceUrl) {
-          // POST /api/tracks/from-url: server runs yt-dlp -x and registers like an upload.
-          // RU: POST /api/tracks/from-url: сервер запускает yt-dlp -x и регистрирует как загрузку.
+          // POST /api/tracks/from-url: server saves .opus or .m4a and registers like an upload.
+          // RU: POST /api/tracks/from-url: сервер сохраняет .opus или .m4a и регистрирует как загрузку.
           setUploadProgress({ phase: "download" });
           await api("/api/tracks/from-url", {
             method: "POST",

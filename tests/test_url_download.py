@@ -10,6 +10,7 @@ import re
 import socket
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -26,11 +27,14 @@ from url_download import (
     NO_AUDIO_ERROR_RU,
     TIMEOUT_ERROR_RU,
     UNAVAILABLE_ERROR_RU,
+    build_ffmpeg_audio_command,
     build_ytdlp_command,
     duration_error_message,
     effective_max_bytes,
     ingest_url_as_track,
     normalize_http_url,
+    plan_audio_action,
+    probe_audio_codec,
     resolve_url_max_bytes,
     resolve_url_max_duration_seconds,
     resolve_url_timeout_seconds,
@@ -56,15 +60,57 @@ def _block_network(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect_ex", _blocked)
 
 
-def _install_runner(monkeypatch, runner, *, probed=None):
-    """Replace yt-dlp and duration probe. ``probed`` None skips the duration cap.
-    RU: Подменяет yt-dlp и probe длительности. ``probed`` None — без потолка по probe.
+# Extension → codec for the hermetic probe. None means "no audio stream".
+# RU: Расширение → кодек для герметичного зонда. None значит «нет аудиопотока».
+_DEFAULT_CODECS = {
+    ".opus": "opus",
+    ".m4a": "aac",
+    ".aac": "aac",
+    ".mp3": "mp3",
+    ".wav": "pcm_s16le",
+    ".flac": "flac",
+    ".ogg": "vorbis",
+    ".webm": "opus",
+    ".mp4": None,
+    ".mkv": None,
+}
+
+
+def _install_runner(monkeypatch, runner, *, probed=None, codecs=None, transcode=None):
+    """Replace yt-dlp, duration probe, and codec probe. No network, no FFmpeg.
+    RU: Подменяет yt-dlp, probe длительности и кодека. Без сети и без FFmpeg.
+
+    ``probed`` None skips the duration cap. ``codecs`` overrides the extension
+    table (None value = no audio). ``transcode`` replaces the ffmpeg step;
+    omitted, a real ffmpeg is not invoked unless the chosen file needs one.
+    RU: ``probed`` None — без потолка по длительности. ``codecs`` перекрывает
+    таблицу расширений (None = нет аудио). ``transcode`` подменяет шаг ffmpeg;
+    без него реальный ffmpeg не вызывается, пока выбранный файл этого не требует.
     """
     monkeypatch.setattr("url_download.run_ytdlp", runner)
     monkeypatch.setattr(
         "url_download.probe_duration_seconds",
         lambda *_args, **_kwargs: probed,
     )
+    table = dict(_DEFAULT_CODECS)
+    if codecs:
+        table.update(codecs)
+
+    def _probe(path, *_args, **_kwargs):
+        """Hermetic codec probe keyed by suffix.
+        RU: Герметичный зонд кодека по суффиксу.
+        """
+        suffix = Path(path).suffix.lower()
+        if suffix not in table:
+            return (True, None)
+        codec = table[suffix]
+        if not codec:
+            return (True, None)
+        return (True, codec)
+
+    monkeypatch.setattr("url_download.probe_audio_codec", _probe)
+    if transcode is not None:
+        monkeypatch.setattr("url_download.transcode_audio", transcode)
 
 
 def _completed(cmd, code=0, stdout="", stderr=""):
@@ -83,8 +129,8 @@ def _post(client, url=_URL, **extra):
 
 
 def test_build_ytdlp_command_extracts_audio_without_keeping_video(tmp_path):
-    """The argv is audio-only: ``-x``, mp3, no keep-video, no shell.
-    RU: Argv только аудио: ``-x``, mp3, без keep-video, без shell.
+    """The argv downloads best audio and does not transcode to mp3.
+    RU: Argv скачивает лучшее аудио и не перекодирует в mp3.
     """
     cmd = build_ytdlp_command(
         _URL,
@@ -93,9 +139,11 @@ def test_build_ytdlp_command_extracts_audio_without_keeping_video(tmp_path):
         max_duration_seconds=90,
         socket_timeout=20,
     )
-    assert "-x" in cmd
-    assert "--audio-format" in cmd
-    assert cmd[cmd.index("--audio-format") + 1] == "mp3"
+    assert "-x" not in cmd
+    assert "--audio-format" not in cmd
+    assert "--audio-quality" not in cmd
+    assert "mp3" not in cmd
+    assert cmd[cmd.index("-f") + 1] == "bestaudio/best"
     assert "--no-keep-video" in cmd
     assert "--keep-video" not in cmd
     assert "--ignore-config" in cmd
@@ -205,12 +253,14 @@ def test_from_url_registers_like_upload_and_drops_video(flask_client, monkeypatc
     """Extracted audio is stored like a normal upload; the video file is not.
     RU: Извлечённое аудио хранится как обычная загрузка; видеофайл не хранится.
 
-    Final object is ``uploads/<uuid>.mp3`` via ``add_track``: same track keys,
-    SHA-256 ``contentHash``, tags, nickname, volume. The ``.ytdlp-*`` directory
-    and the ``.mp4`` are gone. Identical bytes uploaded as a file are a duplicate.
-    RU: Итог — ``uploads/<uuid>.mp3`` через ``add_track``: те же ключи трека,
-    SHA-256 ``contentHash``, теги, никнейм, volume. Каталог ``.ytdlp-*`` и
-    ``.mp4`` удалены. Те же байты, загруженные файлом, — дубль.
+    Final object is ``uploads/<uuid>.opus`` via ``add_track``: same track keys,
+    SHA-256 ``contentHash``, tags, nickname, volume. Opus in an ``.opus`` file
+    is kept (no ffmpeg). The ``.ytdlp-*`` directory and the ``.mp4`` are gone.
+    Identical bytes uploaded as a file are a duplicate.
+    RU: Итог — ``uploads/<uuid>.opus`` через ``add_track``: те же ключи трека,
+    SHA-256 ``contentHash``, теги, никнейм, volume. Opus в файле ``.opus``
+    остаётся (без ffmpeg). Каталог ``.ytdlp-*`` и ``.mp4`` удалены.
+    Те же байты, загруженные файлом, — дубль.
     """
     import app as app_module
 
@@ -223,19 +273,22 @@ def test_from_url_registers_like_upload_and_drops_video(flask_client, monkeypatc
         seen["cwd"] = Path(cwd)
         root = Path(cwd)
         (root / "clip.mp4").write_bytes(b"this-is-video")
-        (root / "My Title.mp3").write_bytes(audio)
-        (root / "My Title.mp3.part").write_bytes(b"partial")
+        (root / "My Title.opus").write_bytes(audio)
+        (root / "My Title.opus.part").write_bytes(b"partial")
         return _completed(cmd)
 
-    _install_runner(monkeypatch, _runner)
+    def _no_transcode(*_args, **_kwargs):
+        raise AssertionError("opus file must not be re-encoded")
+
+    _install_runner(monkeypatch, _runner, transcode=_no_transcode)
     res = _post(flask_client, nickname="Clip", tags="meme, sfx")
     assert res.status_code == 201
     track = res.get_json()["track"]
     assert track["nickname"] == "Clip"
     assert track["tags"] == ["meme", "sfx"]
-    assert track["originalName"] == "My Title.mp3"
+    assert track["originalName"] == "My Title.opus"
     assert track["contentHash"] == hashlib.sha256(audio).hexdigest()
-    assert re.fullmatch(r"[0-9a-f]{32}\.mp3", track["filename"])
+    assert re.fullmatch(r"[0-9a-f]{32}\.opus", track["filename"])
     stored = Path(track["path"])
     assert stored.parent == app_module.UPLOAD_DIR
     assert stored.name == track["filename"]
@@ -244,7 +297,9 @@ def test_from_url_registers_like_upload_and_drops_video(flask_client, monkeypatc
     assert list(app_module.UPLOAD_DIR.glob(".ytdlp-*")) == []
     assert list(app_module.UPLOAD_DIR.rglob("*.mp4")) == []
     assert list(app_module.UPLOAD_DIR.rglob("*.part")) == []
-    assert "-x" in seen["cmd"]
+    assert "-x" not in seen["cmd"]
+    assert "--audio-format" not in seen["cmd"]
+    assert "mp3" not in seen["cmd"]
     assert "--no-keep-video" in seen["cmd"]
     assert seen["cmd"][-1] == _URL
     assert seen["cwd"].is_absolute()
@@ -286,15 +341,19 @@ def test_from_url_nickname_falls_back_to_title_and_list_tags(flask_client, monke
     audio = make_wav_bytes(seed="title-nick")
 
     def _runner(cmd, *, timeout, cwd):
-        (Path(cwd) / "Hello Clip.mp3").write_bytes(audio)
+        (Path(cwd) / "Hello Clip.m4a").write_bytes(audio)
         return _completed(cmd)
 
-    _install_runner(monkeypatch, _runner)
+    def _no_transcode(*_args, **_kwargs):
+        raise AssertionError("m4a AAC must not be re-encoded")
+
+    _install_runner(monkeypatch, _runner, transcode=_no_transcode)
     res = _post(flask_client, tags=["alpha", " beta "])
     assert res.status_code == 201
     track = res.get_json()["track"]
     assert track["nickname"] == "Hello Clip"
-    assert track["originalName"] == "Hello Clip.mp3"
+    assert track["originalName"] == "Hello Clip.m4a"
+    assert track["filename"].endswith(".m4a")
     assert track["tags"] == ["alpha", "beta"]
 
 
@@ -305,14 +364,14 @@ def test_from_url_uses_global_auto_loudness(flask_client, monkeypatch):
     audio = make_wav_bytes(seed="loud")
 
     def _runner(cmd, *, timeout, cwd):
-        (Path(cwd) / "loud.mp3").write_bytes(audio)
+        (Path(cwd) / "loud.opus").write_bytes(audio)
         return _completed(cmd)
 
     def _suggest(path, _target):
         import app as app_module
 
         assert Path(path).is_file()
-        assert Path(path).suffix == ".mp3"
+        assert Path(path).suffix == ".opus"
         assert Path(path).parent == app_module.UPLOAD_DIR
         return 0.5
 
@@ -474,7 +533,7 @@ def test_from_url_duration_filter_and_probe(flask_client, monkeypatch):
     assert list(app_module.UPLOAD_DIR.rglob("*")) == []
 
     def _writes(cmd, *, timeout, cwd):
-        (Path(cwd) / "long.mp3").write_bytes(audio)
+        (Path(cwd) / "long.opus").write_bytes(audio)
         (Path(cwd) / "long.mp4").write_bytes(b"video")
         return _completed(cmd)
 
@@ -484,7 +543,7 @@ def test_from_url_duration_filter_and_probe(flask_client, monkeypatch):
     assert res.get_json()["code"] == "duration_exceeded"
     assert flask_client.get("/api/tracks").get_json()["tracks"] == []
     assert list(app_module.UPLOAD_DIR.rglob("*.mp4")) == []
-    assert list(app_module.UPLOAD_DIR.rglob("*.mp3")) == []
+    assert list(app_module.UPLOAD_DIR.rglob("*.opus")) == []
 
 
 def test_from_url_post_download_size_cap(flask_client, monkeypatch):
@@ -497,7 +556,7 @@ def test_from_url_post_download_size_cap(flask_client, monkeypatch):
 
     def _runner(cmd, *, timeout, cwd):
         assert cmd[cmd.index("--max-filesize") + 1] == "64"
-        (Path(cwd) / "big.mp3").write_bytes(b"x" * 200)
+        (Path(cwd) / "big.opus").write_bytes(b"x" * 200)
         return _completed(cmd)
 
     _install_runner(monkeypatch, _runner)
@@ -520,7 +579,7 @@ def test_ingest_respects_smaller_upload_byte_cap(tmp_library, monkeypatch):
 
     def _runner(cmd, *, timeout, cwd):
         seen["max"] = cmd[cmd.index("--max-filesize") + 1]
-        (Path(cwd) / "big.mp3").write_bytes(b"y" * 120)
+        (Path(cwd) / "big.opus").write_bytes(b"y" * 120)
         return _completed(cmd)
 
     _install_runner(monkeypatch, _runner)
@@ -537,6 +596,7 @@ def test_index_exposes_url_field_and_keeps_file_upload(flask_client):
     """
     html = flask_client.get("/").data.decode("utf-8")
     assert 'id="source-url"' in html
+    assert ">Или ссылка (YouTube и другие сайты)</label>" in html
     assert 'id="upload-form"' in html
     assert 'id="file"' in html
     assert 'id="btn-upload"' in html
@@ -547,3 +607,268 @@ def test_index_exposes_url_field_and_keeps_file_upload(flask_client):
     assert "не оба сразу" in html
     assert "uploadTrackWithProgress(fd" in html
     assert 'xhr.open("POST", "/api/tracks")' in html
+
+
+@pytest.mark.parametrize(
+    ("codec", "suffix", "dest", "action"),
+    [
+        ("opus", ".opus", ".opus", "keep"),
+        ("opus", ".webm", ".opus", "remux"),
+        ("opus", ".ogg", ".opus", "remux"),
+        ("OPUS", ".WEBM", ".opus", "remux"),
+        ("aac", ".m4a", ".m4a", "keep"),
+        ("aac", ".mp4", ".m4a", "remux"),
+        ("aac", ".aac", ".m4a", "remux"),
+        ("m4a", ".mp4", ".m4a", "remux"),
+        ("mp4a.40.2", ".mp4", ".m4a", "remux"),
+        ("mp3", ".mp3", ".opus", "encode"),
+        ("vorbis", ".ogg", ".opus", "encode"),
+        ("flac", ".flac", ".opus", "encode"),
+        ("pcm_s16le", ".wav", ".opus", "encode"),
+        ("alac", ".m4a", ".opus", "encode"),
+        (None, ".opus", ".opus", "keep"),
+        (None, ".m4a", ".m4a", "keep"),
+        (None, ".webm", ".opus", "encode"),
+    ],
+)
+def test_plan_audio_action_keeps_opus_and_aac(codec, suffix, dest, action):
+    """Opus and AAC are copied; every other codec is encoded to Opus.
+    RU: Opus и AAC копируются; любой другой кодек кодируется в Opus.
+    """
+    assert plan_audio_action(codec, suffix) == (dest, action)
+
+
+def test_ffmpeg_audio_command_copies_or_encodes_without_video():
+    """Remux argv is stream copy; encode argv is libopus; both drop video.
+    RU: Argv remux — copy потока; argv encode — libopus; оба убирают видео.
+    """
+    remux = build_ffmpeg_audio_command(
+        Path("Song.webm"),
+        Path("Song.opus"),
+        action="remux",
+        ffmpeg_bin="ffmpeg",
+    )
+    assert remux[remux.index("-c:a") + 1] == "copy"
+    assert "libopus" not in remux
+    assert "-vn" in remux
+    assert "0:a:0" in remux
+    assert remux[-1].endswith("Song.opus")
+
+    boxed = build_ffmpeg_audio_command(
+        Path("Song.mp4"),
+        Path("Song.m4a"),
+        action="remux",
+        ffmpeg_bin="ffmpeg",
+    )
+    assert boxed[boxed.index("-c:a") + 1] == "copy"
+    assert "aac_adtstoasc" not in boxed
+    assert "+faststart" in boxed
+
+    adts = build_ffmpeg_audio_command(
+        Path("Song.aac"),
+        Path("Song.m4a"),
+        action="remux",
+        ffmpeg_bin="ffmpeg",
+    )
+    assert "aac_adtstoasc" in adts
+    assert adts[adts.index("-c:a") + 1] == "copy"
+
+    encoded = build_ffmpeg_audio_command(
+        Path("Song.mp3"),
+        Path("Song.opus"),
+        action="encode",
+        ffmpeg_bin="ffmpeg",
+    )
+    assert encoded[encoded.index("-c:a") + 1] == "libopus"
+    assert "copy" not in encoded
+    assert "-vn" in encoded
+    assert encoded[-1].endswith("Song.opus")
+
+
+def test_probe_audio_codec_prefers_ffprobe_and_normalizes(tmp_path):
+    """ffprobe codec_name is the audio codec; mp4a.* counts as AAC.
+    RU: codec_name ffprobe — кодек аудио; mp4a.* считается AAC.
+    """
+    audio = tmp_path / "a.webm"
+    audio.write_bytes(b"fake")
+
+    class _Result:
+        """ffprobe csv codec line.
+        RU: Строка кодека ffprobe в csv.
+        """
+
+        returncode = 0
+        stdout = "mp4a.40.2\n"
+        stderr = ""
+
+    with patch("url_download.shutil.which", side_effect=lambda name: "ffprobe" if name == "ffprobe" else None):
+        with patch("url_download.subprocess.run", return_value=_Result()) as run:
+            assert probe_audio_codec(audio) == (True, "aac")
+    argv = run.call_args.args[0]
+    assert argv[0] == "ffprobe"
+    assert "a:0" in argv
+
+
+def test_probe_audio_codec_falls_back_to_ffmpeg_banner(tmp_path):
+    """When ffprobe is missing, the Audio: line from ffmpeg -i is enough.
+    RU: Если ffprobe нет, хватает строки Audio: из ffmpeg -i.
+    """
+    audio = tmp_path / "a.mp4"
+    audio.write_bytes(b"fake")
+
+    class _Result:
+        """ffmpeg -i banner with an AAC audio stream.
+        RU: Баннер ffmpeg -i с аудиопотоком AAC.
+        """
+
+        returncode = 1
+        stdout = ""
+        stderr = "Stream #0:1(und): Audio: aac (LC), 44100 Hz, stereo\n"
+
+    def _which(name):
+        """Only ffmpeg is installed.
+        RU: Установлен только ffmpeg.
+        """
+        return "ffmpeg" if name == "ffmpeg" else None
+
+    with patch("url_download.shutil.which", side_effect=_which):
+        with patch("url_download.subprocess.run", return_value=_Result()) as run:
+            assert probe_audio_codec(audio) == (True, "aac")
+    assert run.call_args.args[0][0] == "ffmpeg"
+
+
+def test_probe_audio_codec_reports_missing_binaries(tmp_path):
+    """No ffprobe and no ffmpeg is not the same as a file without audio.
+    RU: Нет ffprobe и ffmpeg — это не то же самое, что файл без аудио.
+    """
+    audio = tmp_path / "a.webm"
+    audio.write_bytes(b"x")
+    with patch("url_download.shutil.which", return_value=None):
+        with patch("url_download.subprocess.run") as run:
+            assert probe_audio_codec(audio) == (False, None)
+    run.assert_not_called()
+
+
+def test_from_url_remuxes_opus_webm_without_reencode(flask_client, monkeypatch):
+    """WebM Opus is remuxed to .opus with stream copy; the video file is dropped.
+    RU: WebM Opus remux-ится в .opus с copy потока; видеофайл убирается.
+    """
+    import app as app_module
+
+    stored = make_wav_bytes(seed="opus-remux")
+    seen = {}
+
+    def _runner(cmd, *, timeout, cwd):
+        root = Path(cwd)
+        (root / "Song Title.webm").write_bytes(b"container-with-video")
+        (root / "extra.mp4").write_bytes(b"video-bytes")
+        return _completed(cmd)
+
+    def _transcode(source, dest, *, action, timeout):
+        seen["action"] = action
+        seen["source"] = Path(source).name
+        seen["cmd"] = build_ffmpeg_audio_command(source, dest, action=action, ffmpeg_bin="ffmpeg")
+        dest.write_bytes(stored)
+
+    _install_runner(monkeypatch, _runner, transcode=_transcode)
+    res = _post(flask_client, nickname="Nick", tags="live")
+    assert res.status_code == 201
+    track = res.get_json()["track"]
+    assert seen["action"] == "remux"
+    assert seen["source"] == "Song Title.webm"
+    assert seen["cmd"][seen["cmd"].index("-c:a") + 1] == "copy"
+    assert "libopus" not in seen["cmd"]
+    assert "-vn" in seen["cmd"]
+    assert track["originalName"] == "Song Title.opus"
+    assert track["nickname"] == "Nick"
+    assert track["tags"] == ["live"]
+    assert track["filename"].endswith(".opus")
+    assert track["contentHash"] == hashlib.sha256(stored).hexdigest()
+    assert Path(track["path"]).read_bytes() == stored
+    assert list(app_module.UPLOAD_DIR.rglob("*.webm")) == []
+    assert list(app_module.UPLOAD_DIR.rglob("*.mp4")) == []
+    assert list(app_module.UPLOAD_DIR.glob(".ytdlp-*")) == []
+
+
+def test_from_url_remuxes_aac_mp4_to_m4a(flask_client, monkeypatch):
+    """AAC inside an mp4 is remuxed to .m4a without re-encoding.
+    RU: AAC внутри mp4 remux-ится в .m4a без перекодирования.
+    """
+    stored = make_wav_bytes(seed="aac-remux")
+    seen = {}
+
+    def _runner(cmd, *, timeout, cwd):
+        (Path(cwd) / "Clip.mp4").write_bytes(b"mp4-bytes")
+        return _completed(cmd)
+
+    def _transcode(source, dest, *, action, timeout):
+        seen["action"] = action
+        seen["cmd"] = build_ffmpeg_audio_command(source, dest, action=action, ffmpeg_bin="ffmpeg")
+        dest.write_bytes(stored)
+
+    _install_runner(monkeypatch, _runner, codecs={".mp4": "aac"}, transcode=_transcode)
+    res = _post(flask_client)
+    assert res.status_code == 201
+    track = res.get_json()["track"]
+    assert seen["action"] == "remux"
+    assert seen["cmd"][seen["cmd"].index("-c:a") + 1] == "copy"
+    assert "libopus" not in seen["cmd"]
+    assert "aac_adtstoasc" not in seen["cmd"]
+    assert "-vn" in seen["cmd"]
+    assert track["originalName"] == "Clip.m4a"
+    assert track["nickname"] == "Clip"
+    assert track["filename"].endswith(".m4a")
+    assert track["contentHash"] == hashlib.sha256(stored).hexdigest()
+
+
+def test_from_url_encodes_other_codecs_to_opus(flask_client, monkeypatch):
+    """A source that is neither Opus nor AAC is encoded to Opus once.
+    RU: Источник, который не Opus и не AAC, один раз кодируется в Opus.
+    """
+    stored = make_wav_bytes(seed="encode-opus")
+    seen = {}
+
+    def _runner(cmd, *, timeout, cwd):
+        (Path(cwd) / "Other.mp3").write_bytes(b"mp3-bytes")
+        return _completed(cmd)
+
+    def _transcode(source, dest, *, action, timeout):
+        seen["action"] = action
+        seen["cmd"] = build_ffmpeg_audio_command(source, dest, action=action, ffmpeg_bin="ffmpeg")
+        dest.write_bytes(stored)
+
+    _install_runner(monkeypatch, _runner, transcode=_transcode)
+    res = _post(flask_client, tags=["sfx"])
+    assert res.status_code == 201
+    track = res.get_json()["track"]
+    assert seen["action"] == "encode"
+    assert seen["cmd"][seen["cmd"].index("-c:a") + 1] == "libopus"
+    assert "copy" not in seen["cmd"]
+    assert "-vn" in seen["cmd"]
+    assert track["originalName"] == "Other.opus"
+    assert track["nickname"] == "Other"
+    assert track["tags"] == ["sfx"]
+    assert track["filename"].endswith(".opus")
+    assert track["contentHash"] == hashlib.sha256(stored).hexdigest()
+
+
+def test_from_url_remux_without_ffmpeg_is_unavailable(flask_client, monkeypatch):
+    """A container that still needs ffmpeg returns the existing FFmpeg toast.
+    RU: Контейнер, которому всё ещё нужен ffmpeg, возвращает прежний тост FFmpeg.
+    """
+    import app as app_module
+
+    def _runner(cmd, *, timeout, cwd):
+        (Path(cwd) / "Need.webm").write_bytes(b"webm")
+        (Path(cwd) / "clip.mp4").write_bytes(b"video")
+        return _completed(cmd)
+
+    _install_runner(monkeypatch, _runner)
+    monkeypatch.setattr("url_download.shutil.which", lambda _name: None)
+    res = _post(flask_client)
+    assert res.status_code == 503
+    body = res.get_json()
+    assert body["code"] == "extractor_unavailable"
+    assert body["error"] == FFMPEG_ERROR_RU
+    assert list(app_module.UPLOAD_DIR.rglob("*")) == []
+    assert flask_client.get("/api/tracks").get_json()["tracks"] == []

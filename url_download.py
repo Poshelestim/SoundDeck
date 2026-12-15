@@ -1,13 +1,17 @@
 """Download audio from an http(s) link via yt-dlp and register it as a library track.
 RU: Скачивает аудио по http(s)-ссылке через yt-dlp и регистрирует его как трек библиотеки.
 
-Uses ``yt-dlp -x`` (extract audio only). The intermediate video is not kept.
-The extracted file is registered through ``SoundManager.add_track`` — the same
-path as a multipart upload (library row, tags, loudness, content hash,
-allowed extension, ``data/uploads/<uuid><ext>``).
-RU: Использует ``yt-dlp -x`` (только извлечение аудио). Промежуточное видео не хранится.
-Извлечённый файл регистрируется через ``SoundManager.add_track`` — тот же путь,
-что и multipart-загрузка (строка библиотеки, теги, громкость, content hash,
+Downloads the best audio and does not transcode it to mp3. Opus is saved as
+``.opus`` and AAC as ``.m4a``, remuxed with stream copy when the container
+differs. Any other codec is encoded to Opus once. Video is not kept.
+The file is registered through ``SoundManager.add_track`` — the same path as a
+multipart upload (library row, tags, loudness, content hash, allowed extension,
+``data/uploads/<uuid><ext>``).
+RU: Скачивает лучшее аудио и не перекодирует его в mp3. Opus сохраняется как
+``.opus``, AAC — как ``.m4a``, с remux/copy если контейнер другой. Иной кодек
+один раз кодируется в Opus. Видео не хранится.
+Файл регистрируется через ``SoundManager.add_track`` — тот же путь, что и
+multipart-загрузка (строка библиотеки, теги, громкость, content hash,
 разрешённое расширение, ``data/uploads/<uuid><ext>``).
 """
 
@@ -16,6 +20,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -25,7 +30,6 @@ from urllib.parse import urlparse
 
 from media_duration import probe_duration_seconds
 from sound_manager import (
-    ALLOWED_EXTENSIONS,
     SoundManager,
     SoundManagerError,
     is_upload_unlimited,
@@ -48,9 +52,39 @@ ENV_URL_TIMEOUT_SECONDS = "SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS"
 # Temp dirs under the uploads volume; scrubbed on startup if a download is killed.
 # RU: Временные каталоги на томе uploads; при убитом скачивании чистятся на старте.
 DOWNLOAD_WORKDIR_PREFIX = ".ytdlp-"
+# Stored containers for a link. Opus stays Opus; AAC stays AAC in an m4a.
+# RU: Контейнеры ссылки. Opus остаётся Opus; AAC остаётся AAC в m4a.
+OPUS_EXTENSION = ".opus"
+M4A_EXTENSION = ".m4a"
+# Used only when the source codec is neither opus nor aac.
+# RU: Только если исходный кодек не opus и не aac.
+OPUS_ENCODE_BITRATE = "128k"
 # Probe may round a clip a fraction past the metadata cap; allow one second of slack.
 # RU: Probe может округлить клип чуть выше потолка метаданных; допуск одна секунда.
 DURATION_PROBE_SLACK_SECONDS = 1.0
+_FINAL_EXTENSIONS = {OPUS_EXTENSION, M4A_EXTENSION}
+# Sidecar / partial names yt-dlp may leave next to the media file.
+# RU: Соседние / частичные имена, которые yt-dlp может оставить рядом с медиа.
+_JUNK_SUFFIXES = {
+    ".part",
+    ".ytdl",
+    ".tmp",
+    ".temp",
+    ".json",
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".webp",
+    ".vtt",
+    ".srt",
+    ".ass",
+    ".txt",
+    ".description",
+}
+# ffmpeg -i prints "Audio: opus, ..." / "Audio: aac (LC) ..." on stderr.
+# RU: ffmpeg -i печатает «Audio: opus, ...» / «Audio: aac (LC) ...» в stderr.
+_AUDIO_CODEC_RE = re.compile(r"Audio:\s*([A-Za-z0-9_]+)", re.IGNORECASE)
+_PROBE_TIMEOUT_SECONDS = 15.0
 MAX_URL_LENGTH = 2048
 
 # User-facing reject copy (UI toasts API ``error`` as-is; product UI is RU).
@@ -241,23 +275,31 @@ def build_ytdlp_command(
     max_duration_seconds: int,
     socket_timeout: int,
 ) -> list[str]:
-    """Argv for one audio-only yt-dlp run. No shell, no ``--keep-video``.
-    RU: Argv одного audio-only запуска yt-dlp. Без shell и без ``--keep-video``.
+    """Argv for one best-audio yt-dlp run. No shell, no mp3 transcode.
+    RU: Argv одного запуска yt-dlp за лучшим аудио. Без shell и без перекодирования в mp3.
 
-    ``-x`` extracts audio and, with ``--no-keep-video``, drops the intermediate
-    video. ``--audio-format mp3`` forces an allow-listed extension. Output
-    template is relative; the caller sets ``cwd`` to the temp directory.
-    ``--ignore-config`` so a user yt-dlp config cannot turn video retention back on.
-    RU: ``-x`` извлекает аудио и вместе с ``--no-keep-video`` убирает промежуточное
-    видео. ``--audio-format mp3`` даёт расширение из allow-list. Шаблон относительный;
-    вызывающий ставит ``cwd`` во временный каталог.
-    ``--ignore-config`` — пользовательский конфиг yt-dlp не включит сохранение видео.
+    ``-f bestaudio/best`` prefers an audio-only format. There is no ``-x`` and no
+    ``--audio-format``: yt-dlp's extract-audio "best" path re-encodes unknown
+    codecs to mp3, and a fixed ``--audio-format opus`` would re-encode AAC.
+    This process only downloads. ``plan_audio_action`` then keeps Opus/AAC via
+    stream copy or encodes anything else to Opus. ``--no-keep-video`` stays set
+    so a post-processor cannot retain video. ``--ignore-config`` blocks a user
+    yt-dlp config from turning that back on. The output template is relative;
+    the caller sets ``cwd`` to the temp directory.
+    RU: ``-f bestaudio/best`` предпочитает формат только с аудио. Нет ``-x`` и
+    ``--audio-format``: путь extract-audio "best" у yt-dlp перекодирует неизвестные
+    кодеки в mp3, а фиксированный ``--audio-format opus`` перекодировал бы AAC.
+    Этот процесс только скачивает. Дальше ``plan_audio_action`` оставляет Opus/AAC
+    через copy потока или кодирует всё остальное в Opus. ``--no-keep-video`` включён,
+    чтобы постпроцессор не сохранил видео. ``--ignore-config`` не даёт пользовательскому
+    конфигу yt-dlp включить это обратно. Шаблон относительный; вызывающий ставит
+    ``cwd`` во временный каталог.
     """
     # ``<=?`` passes when duration is missing, rejects when it is known and too long.
     # RU: ``<=?`` пропускает, если длительности нет, и отклоняет известную слишком длинную.
     match_filter = f"duration <=? {int(max_duration_seconds)}"
-    # Keep the download, the temp video, and the extracted audio inside work_dir.
-    # RU: Скачивание, временное видео и извлечённое аудио остаются внутри work_dir.
+    # Keep the download and any temporary media inside work_dir.
+    # RU: Скачивание и временное медиа остаются внутри work_dir.
     root = str(Path(work_dir).resolve())
     return [
         sys.executable,
@@ -271,11 +313,6 @@ def build_ytdlp_command(
         "1",
         "-f",
         "bestaudio/best",
-        "-x",
-        "--audio-format",
-        "mp3",
-        "--audio-quality",
-        "5",
         "--no-keep-video",
         "--max-filesize",
         str(int(max_bytes)),
@@ -297,6 +334,238 @@ def build_ytdlp_command(
         "%(title).80B.%(ext)s",
         url,
     ]
+
+
+def _normalize_codec_name(codec: str | None) -> str | None:
+    """Map ffprobe/ffmpeg codec labels onto ``opus`` / ``aac`` / the raw name.
+    RU: Приводит подписи кодека ffprobe/ffmpeg к ``opus`` / ``aac`` / сырому имени.
+
+    ``mp4a.40.2`` and ``m4a`` are AAC. Empty input is None.
+    RU: ``mp4a.40.2`` и ``m4a`` — это AAC. Пустой ввод — None.
+    """
+    if codec is None:
+        return None
+    text = str(codec).strip().lower()
+    if not text:
+        return None
+    if text == "opus":
+        return "opus"
+    if text in {"aac", "m4a"} or text.startswith("mp4a"):
+        return "aac"
+    return text
+
+
+def plan_audio_action(codec: str | None, suffix: str) -> tuple[str, str]:
+    """Choose the stored extension and whether to copy or encode.
+    RU: Выбирает расширение и нужно ли копировать поток или кодировать.
+
+    Returns ``(suffix, action)`` with action ``keep``, ``remux``, or ``encode``.
+    Opus → ``.opus`` (keep when the file is already ``.opus``, otherwise remux
+    with stream copy). AAC / m4a → ``.m4a`` the same way. Any other codec is
+    encoded to Opus. Unknown codec on an already-final container is ``keep``
+    so a copy is not re-encoded.
+    RU: Возвращает ``(suffix, action)``: ``keep``, ``remux`` или ``encode``.
+    Opus → ``.opus`` (keep, если файл уже ``.opus``, иначе remux с copy потока).
+    AAC / m4a → ``.m4a`` так же. Иной кодек кодируется в Opus. Неизвестный кодек
+    в уже итоговом контейнере — ``keep``, без перекодирования.
+    """
+    ext = (suffix or "").lower()
+    normalized = _normalize_codec_name(codec)
+    if normalized == "opus" or (normalized is None and ext == OPUS_EXTENSION):
+        if ext == OPUS_EXTENSION:
+            return OPUS_EXTENSION, "keep"
+        return OPUS_EXTENSION, "remux"
+    if normalized == "aac" or (normalized is None and ext == M4A_EXTENSION):
+        if ext == M4A_EXTENSION:
+            return M4A_EXTENSION, "keep"
+        return M4A_EXTENSION, "remux"
+    return OPUS_EXTENSION, "encode"
+
+
+def build_ffmpeg_audio_command(
+    source: str | Path,
+    dest: str | Path,
+    *,
+    action: str,
+    ffmpeg_bin: str | None = None,
+) -> list[str]:
+    """Argv that drops video and either copies or encodes the first audio stream.
+    RU: Argv, который убирает видео и копирует либо кодирует первый аудиопоток.
+
+    ``remux`` uses ``-c:a copy`` (no re-encode). ADTS AAC (``.aac``) also gets
+    the bitstream filter required to mux into m4a; an already-packetized mp4/m4a
+    source does not. ``encode`` uses libopus. ``-vn`` and ``-map 0:a:0`` drop
+    the video track.
+    RU: ``remux`` использует ``-c:a copy`` (без перекодирования). ADTS AAC (``.aac``)
+    получает bitstream filter, нужный для mux в m4a; источник mp4/m4a уже в пакетах
+    и filter не получает. ``encode`` использует libopus. ``-vn`` и ``-map 0:a:0``
+    убирают видеодорожку.
+    """
+    src = Path(source)
+    out = Path(dest)
+    binary = ffmpeg_bin or "ffmpeg"
+    cmd = [
+        binary,
+        "-y",
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(src),
+        "-vn",
+        "-map",
+        "0:a:0",
+    ]
+    if action == "remux":
+        cmd.extend(["-c:a", "copy"])
+        if out.suffix.lower() == M4A_EXTENSION and src.suffix.lower() in {".aac", ".adts"}:
+            cmd.extend(["-bsf:a", "aac_adtstoasc"])
+        if out.suffix.lower() == M4A_EXTENSION:
+            cmd.extend(["-movflags", "+faststart"])
+    elif action == "encode":
+        cmd.extend([
+            "-c:a",
+            "libopus",
+            "-b:a",
+            OPUS_ENCODE_BITRATE,
+            "-vbr",
+            "on",
+            "-application",
+            "audio",
+        ])
+    else:
+        raise ValueError(f"unsupported audio action: {action}")
+    cmd.append(str(out))
+    return cmd
+
+
+def _probe_stdout(cmd: list[str]) -> str | None:
+    """Run a short probe and return stdout, or None when it does not run.
+    RU: Запускает короткий зонд и возвращает stdout, или None если он не запустился.
+    """
+    try:
+        completed = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_PROBE_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return completed.stdout or ""
+
+
+def probe_audio_codec(path: str | Path) -> tuple[bool, str | None]:
+    """Return ``(probe_ran, codec)`` for the first audio stream.
+    RU: Возвращает ``(probe_ran, codec)`` для первого аудиопотока.
+
+    ``probe_ran`` is False when neither ffprobe nor ffmpeg is on PATH.
+    ``codec`` is a normalized name, or None when the file has no readable
+    audio stream. A missing binary is not the same as "no audio": the caller
+    keeps an already-final ``.opus`` / ``.m4a`` and otherwise reports that
+    FFmpeg is required.
+    RU: ``probe_ran`` False, когда на PATH нет ни ffprobe, ни ffmpeg.
+    ``codec`` — нормализованное имя, или None, если читаемого аудиопотока нет.
+    Отсутствие бинарника — не то же самое, что «нет аудио»: вызывающий оставляет
+    уже итоговый ``.opus`` / ``.m4a``, иначе сообщает, что нужен FFmpeg.
+    """
+    audio = Path(path)
+    if not audio.is_file():
+        return (True, None)
+    ffprobe = shutil.which("ffprobe")
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffprobe and not ffmpeg:
+        return (False, None)
+    if ffprobe:
+        stdout = _probe_stdout([
+            ffprobe,
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_name",
+            "-of",
+            "csv=p=0",
+            str(audio),
+        ])
+        if stdout:
+            codec = _normalize_codec_name(stdout.strip().splitlines()[0])
+            if codec:
+                return (True, codec)
+    if ffmpeg:
+        try:
+            completed = subprocess.run(
+                [ffmpeg, "-hide_banner", "-nostdin", "-i", str(audio)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=_PROBE_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            completed = None
+        if completed is not None:
+            match = _AUDIO_CODEC_RE.search(completed.stderr or "")
+            if match:
+                codec = _normalize_codec_name(match.group(1))
+                if codec:
+                    return (True, codec)
+    return (True, None)
+
+
+def transcode_audio(
+    source: Path,
+    dest: Path,
+    *,
+    action: str,
+    timeout: float,
+) -> None:
+    """Remux with stream copy, or encode to Opus. Raises on failure.
+    RU: Remux с copy потока или кодирование в Opus. При сбое бросает ошибку.
+
+    Missing ffmpeg → 503 ``extractor_unavailable``. A hung ffmpeg → 408
+    ``download_timeout``. A non-zero exit or an empty output → 503.
+    RU: Нет ffmpeg → 503 ``extractor_unavailable``. Зависший ffmpeg → 408
+    ``download_timeout``. Ненулевой код или пустой выход → 503.
+    """
+    binary = shutil.which("ffmpeg")
+    if not binary:
+        raise SoundManagerError(FFMPEG_ERROR_RU, 503, code="extractor_unavailable")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    cmd = build_ffmpeg_audio_command(source, dest, action=action, ffmpeg_bin=binary)
+    try:
+        completed = subprocess.run(
+            cmd,
+            timeout=timeout,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        dest.unlink(missing_ok=True)
+        logger.warning("ffmpeg %s timed out after %ss", action, timeout)
+        raise SoundManagerError(TIMEOUT_ERROR_RU, 408, code="download_timeout") from None
+    except OSError as exc:
+        dest.unlink(missing_ok=True)
+        logger.warning("ffmpeg %s failed to start: %s", action, exc)
+        raise SoundManagerError(FFMPEG_ERROR_RU, 503, code="extractor_unavailable") from None
+    if completed.returncode != 0 or not dest.is_file() or dest.stat().st_size <= 0:
+        dest.unlink(missing_ok=True)
+        logger.warning(
+            "ffmpeg %s exit %s: %s",
+            action,
+            completed.returncode,
+            (completed.stderr or "").strip()[-500:],
+        )
+        raise SoundManagerError(FFMPEG_ERROR_RU, 503, code="extractor_unavailable")
 
 
 def run_ytdlp(
@@ -359,30 +628,116 @@ def _inside(child: Path, parent: Path) -> bool:
     return True
 
 
-def _pick_audio_file(work_dir: Path) -> Path | None:
-    """Keep the largest allow-listed audio file; delete everything else in the work dir.
-    RU: Оставляет самый большой allow-listed аудиофайл; остальное в рабочем каталоге удаляет.
-
-    Video, partials, and extra audio files are unlinked. Returns None when no
-    non-empty allowed audio file remains.
-    RU: Видео, частичные и лишние аудиофайлы удаляются. None, если непустого
-    разрешённого аудио не осталось.
+def _media_files(work_dir: Path) -> list[Path]:
+    """Non-empty files inside ``work_dir``, after junk and hidden names are removed.
+    RU: Непустые файлы внутри ``work_dir`` после удаления мусора и скрытых имён.
     """
-    audio_files: list[Path] = []
+    kept: list[Path] = []
     for path in list(work_dir.rglob("*")):
         if not path.is_file() or not _inside(path, work_dir):
             continue
-        if path.suffix.lower() in ALLOWED_EXTENSIONS and path.stat().st_size > 0:
-            audio_files.append(path)
+        suffix = path.suffix.lower()
+        if (
+            path.name.startswith(".")
+            or suffix in _JUNK_SUFFIXES
+            or path.stat().st_size <= 0
+        ):
+            path.unlink(missing_ok=True)
+            continue
+        kept.append(path)
+    return kept
+
+
+def _unlink_except(work_dir: Path, keep: Path) -> None:
+    """Delete every file in ``work_dir`` except ``keep``.
+    RU: Удаляет все файлы в ``work_dir``, кроме ``keep``.
+    """
+    keep_resolved = keep.resolve()
+    for path in list(work_dir.rglob("*")):
+        if not path.is_file() or not _inside(path, work_dir):
+            continue
+        if path.resolve() == keep_resolved:
             continue
         path.unlink(missing_ok=True)
-    if not audio_files:
+
+
+def _finalize_downloaded_media(
+    work_dir: Path,
+    *,
+    max_bytes: int,
+    timeout: float,
+) -> Path | None:
+    """Turn the download into one ``.opus`` or ``.m4a`` and delete the rest.
+    RU: Превращает скачанное в один ``.opus`` или ``.m4a`` и удаляет остальное.
+
+    Opus and AAC are not re-encoded: an already-correct container is kept, and
+    any other container is remuxed with ``-c:a copy``. Other codecs are encoded
+    to Opus. Video files and the pre-remux source are unlinked. Returns None
+    when nothing has a readable audio stream.
+    RU: Opus и AAC не перекодируются: уже верный контейнер остаётся, другой
+    контейнер remux-ится с ``-c:a copy``. Иные кодеки кодируются в Opus.
+    Видео и исходник до remux удаляются. None, если читаемого аудиопотока нет.
+    """
+    confirmed: list[tuple[Path, str | None]] = []
+    blocked_without_ffmpeg = False
+    for path in _media_files(work_dir):
+        probe_ran, codec = probe_audio_codec(path)
+        if not probe_ran:
+            if path.suffix.lower() in _FINAL_EXTENSIONS:
+                confirmed.append((path, None))
+            else:
+                blocked_without_ffmpeg = True
+            continue
+        if not codec:
+            path.unlink(missing_ok=True)
+            continue
+        confirmed.append((path, codec))
+
+    if not confirmed:
+        if blocked_without_ffmpeg:
+            raise SoundManagerError(FFMPEG_ERROR_RU, 503, code="extractor_unavailable")
         return None
-    audio_files.sort(key=lambda item: item.stat().st_size, reverse=True)
-    chosen = audio_files[0]
-    for extra in audio_files[1:]:
-        extra.unlink(missing_ok=True)
-    return chosen
+
+    chosen, codec = max(confirmed, key=lambda item: item[0].stat().st_size)
+    _unlink_except(work_dir, chosen)
+    if chosen.stat().st_size > max_bytes:
+        chosen.unlink(missing_ok=True)
+        raise SoundManagerError(
+            size_error_message(max_bytes),
+            400,
+            code="download_too_large",
+        )
+
+    dest_suffix, action = plan_audio_action(codec, chosen.suffix)
+    if action == "keep":
+        logger.info("URL audio keep %s (%s)", chosen.name, codec or "unprobed")
+        return chosen
+
+    dest = chosen.with_name(f"{chosen.stem}{dest_suffix}")
+    if dest.resolve() == chosen.resolve():
+        dest = chosen.with_name(f"{chosen.stem}.sounddeck{dest_suffix}")
+    logger.info(
+        "URL audio %s %s (%s) -> %s",
+        action,
+        chosen.name,
+        codec,
+        dest.name,
+    )
+    transcode_audio(chosen, dest, action=action, timeout=timeout)
+    if chosen.resolve() != dest.resolve():
+        chosen.unlink(missing_ok=True)
+    if dest.name.endswith(f".sounddeck{dest_suffix}"):
+        proper = dest.with_name(f"{chosen.stem}{dest_suffix}")
+        dest.replace(proper)
+        dest = proper
+    if dest.stat().st_size > max_bytes:
+        dest.unlink(missing_ok=True)
+        raise SoundManagerError(
+            size_error_message(max_bytes),
+            400,
+            code="download_too_large",
+        )
+    return dest
 
 
 def _failure_from_output(
@@ -468,16 +823,19 @@ def _download_audio_file(
             text.strip()[-500:],
         )
     if _output_is_hard_failure(text):
-        # Drop whatever landed on disk (video or a partial audio file).
-        # RU: Убираем всё, что успело лечь на диск (видео или частичное аудио).
-        _pick_audio_file(work_dir)
+        # The caller's finally deletes the work dir, including any video.
+        # RU: finally у вызывающего удаляет рабочий каталог, включая видео.
         raise _failure_from_output(
             text,
             max_bytes=max_bytes,
             max_duration_seconds=max_duration_seconds,
         )
 
-    audio = _pick_audio_file(work_dir)
+    audio = _finalize_downloaded_media(
+        work_dir,
+        max_bytes=max_bytes,
+        timeout=timeout_seconds,
+    )
     if audio is None:
         if completed.returncode != 0:
             raise _failure_from_output(
