@@ -340,20 +340,24 @@ def test_from_url_nickname_falls_back_to_title_and_list_tags(flask_client, monke
     """
     audio = make_wav_bytes(seed="title-nick")
 
+    seen = {}
+
     def _runner(cmd, *, timeout, cwd):
-        (Path(cwd) / "Hello Clip.m4a").write_bytes(audio)
+        (Path(cwd) / "Hello Clip.m4a").write_bytes(b"aac-bytes")
         return _completed(cmd)
 
-    def _no_transcode(*_args, **_kwargs):
-        raise AssertionError("m4a AAC must not be re-encoded")
+    def _transcode(source, dest, *, action, timeout):
+        seen["action"] = action
+        dest.write_bytes(audio)
 
-    _install_runner(monkeypatch, _runner, transcode=_no_transcode)
+    _install_runner(monkeypatch, _runner, transcode=_transcode)
     res = _post(flask_client, tags=["alpha", " beta "])
     assert res.status_code == 201
     track = res.get_json()["track"]
+    assert seen["action"] == "encode"
     assert track["nickname"] == "Hello Clip"
-    assert track["originalName"] == "Hello Clip.m4a"
-    assert track["filename"].endswith(".m4a")
+    assert track["originalName"] == "Hello Clip.opus"
+    assert track["filename"].endswith(".opus")
     assert track["tags"] == ["alpha", "beta"]
 
 
@@ -616,24 +620,24 @@ def test_index_exposes_url_field_and_keeps_file_upload(flask_client):
         ("opus", ".webm", ".opus", "remux"),
         ("opus", ".ogg", ".opus", "remux"),
         ("OPUS", ".WEBM", ".opus", "remux"),
-        ("aac", ".m4a", ".m4a", "keep"),
-        ("aac", ".mp4", ".m4a", "remux"),
-        ("aac", ".aac", ".m4a", "remux"),
-        ("m4a", ".mp4", ".m4a", "remux"),
-        ("mp4a.40.2", ".mp4", ".m4a", "remux"),
+        ("aac", ".m4a", ".opus", "encode"),
+        ("aac", ".mp4", ".opus", "encode"),
+        ("aac", ".aac", ".opus", "encode"),
+        ("m4a", ".mp4", ".opus", "encode"),
+        ("mp4a.40.2", ".mp4", ".opus", "encode"),
         ("mp3", ".mp3", ".opus", "encode"),
         ("vorbis", ".ogg", ".opus", "encode"),
         ("flac", ".flac", ".opus", "encode"),
         ("pcm_s16le", ".wav", ".opus", "encode"),
         ("alac", ".m4a", ".opus", "encode"),
         (None, ".opus", ".opus", "keep"),
-        (None, ".m4a", ".m4a", "keep"),
+        (None, ".m4a", ".opus", "encode"),
         (None, ".webm", ".opus", "encode"),
     ],
 )
-def test_plan_audio_action_keeps_opus_and_aac(codec, suffix, dest, action):
-    """Opus and AAC are copied; every other codec is encoded to Opus.
-    RU: Opus и AAC копируются; любой другой кодек кодируется в Opus.
+def test_plan_audio_action_stores_opus_only(codec, suffix, dest, action):
+    """Opus is copied; AAC and every other codec are encoded to Opus.
+    RU: Opus копируется; AAC и любой другой кодек кодируются в Opus.
     """
     assert plan_audio_action(codec, suffix) == (dest, action)
 
@@ -653,25 +657,6 @@ def test_ffmpeg_audio_command_copies_or_encodes_without_video():
     assert "-vn" in remux
     assert "0:a:0" in remux
     assert remux[-1].endswith("Song.opus")
-
-    boxed = build_ffmpeg_audio_command(
-        Path("Song.mp4"),
-        Path("Song.m4a"),
-        action="remux",
-        ffmpeg_bin="ffmpeg",
-    )
-    assert boxed[boxed.index("-c:a") + 1] == "copy"
-    assert "aac_adtstoasc" not in boxed
-    assert "+faststart" in boxed
-
-    adts = build_ffmpeg_audio_command(
-        Path("Song.aac"),
-        Path("Song.m4a"),
-        action="remux",
-        ffmpeg_bin="ffmpeg",
-    )
-    assert "aac_adtstoasc" in adts
-    assert adts[adts.index("-c:a") + 1] == "copy"
 
     encoded = build_ffmpeg_audio_command(
         Path("Song.mp3"),
@@ -790,11 +775,11 @@ def test_from_url_remuxes_opus_webm_without_reencode(flask_client, monkeypatch):
     assert list(app_module.UPLOAD_DIR.glob(".ytdlp-*")) == []
 
 
-def test_from_url_remuxes_aac_mp4_to_m4a(flask_client, monkeypatch):
-    """AAC inside an mp4 is remuxed to .m4a without re-encoding.
-    RU: AAC внутри mp4 remux-ится в .m4a без перекодирования.
+def test_from_url_encodes_aac_to_opus(flask_client, monkeypatch):
+    """AAC is encoded to .opus. It is not kept as .m4a.
+    RU: AAC кодируется в .opus. Как .m4a он не остаётся.
     """
-    stored = make_wav_bytes(seed="aac-remux")
+    stored = make_wav_bytes(seed="aac-encode")
     seen = {}
 
     def _runner(cmd, *, timeout, cwd):
@@ -810,20 +795,20 @@ def test_from_url_remuxes_aac_mp4_to_m4a(flask_client, monkeypatch):
     res = _post(flask_client)
     assert res.status_code == 201
     track = res.get_json()["track"]
-    assert seen["action"] == "remux"
-    assert seen["cmd"][seen["cmd"].index("-c:a") + 1] == "copy"
-    assert "libopus" not in seen["cmd"]
-    assert "aac_adtstoasc" not in seen["cmd"]
+    assert seen["action"] == "encode"
+    assert seen["cmd"][seen["cmd"].index("-c:a") + 1] == "libopus"
+    assert "copy" not in seen["cmd"]
     assert "-vn" in seen["cmd"]
-    assert track["originalName"] == "Clip.m4a"
+    assert track["originalName"] == "Clip.opus"
     assert track["nickname"] == "Clip"
-    assert track["filename"].endswith(".m4a")
+    assert track["filename"].endswith(".opus")
+    assert not track["filename"].endswith(".m4a")
     assert track["contentHash"] == hashlib.sha256(stored).hexdigest()
 
 
 def test_from_url_encodes_other_codecs_to_opus(flask_client, monkeypatch):
-    """A source that is neither Opus nor AAC is encoded to Opus once.
-    RU: Источник, который не Opus и не AAC, один раз кодируется в Opus.
+    """A non-Opus source is encoded to Opus once.
+    RU: Источник не-Opus один раз кодируется в Opus.
     """
     stored = make_wav_bytes(seed="encode-opus")
     seen = {}
