@@ -281,7 +281,7 @@ Prefer `python scripts/run_watchdog.py` or Compose (`SOUNDDECK_WATCHDOG=1` + `re
 | Formats | `.mp3` `.wav` `.flac` `.m4a` `.ogg` `.opus` | `ALLOWED_EXTENSIONS` |
 | Free disk before upload | ≥ **1 GiB** | Fixed `MIN_UPLOAD_FREE_BYTES` → `507` `insufficient_disk` |
 | Duplicate audio | SHA-256 | `409` `duplicate_track` |
-| Link download (yt-dlp best audio) | **15 min**, **50 MiB**, **120 s** | `POST /api/tracks/from-url`. Always `.opus` (Opus stream copy when possible; AAC and every other codec are encoded). Video is not kept. Env: `SOUNDDECK_URL_MAX_DURATION_SECONDS`, `SOUNDDECK_URL_MAX_BYTES`, `SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS`. A positive `SOUNDDECK_MAX_UPLOAD_BYTES` can only shrink the byte cap |
+| Link download (yt-dlp best audio) | **150 min**, **1 GiB**, **180 s** | `POST /api/tracks/from-url`. Always `.opus` (Opus stream copy when possible; AAC and every other codec are encoded). Video is not kept. Env: `SOUNDDECK_URL_MAX_DURATION_SECONDS`, `SOUNDDECK_URL_MAX_BYTES`, `SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS`. A positive `SOUNDDECK_MAX_UPLOAD_BYTES` can only shrink the byte cap |
 | Pending queue | **15** | `409` `queue_full` |
 
 See also README **Hard limits** and [`docs/CONSTANTS.md`](CONSTANTS.md) (symbol / env / HTTP notes).

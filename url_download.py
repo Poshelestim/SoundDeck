@@ -37,13 +37,17 @@ from sound_manager import (
 
 logger = logging.getLogger("sounddeck.url_download")
 
-# URL ingest caps (SOU-27). Multipart uploads may be unlimited; a link must not be.
-# RU: Потолки загрузки по ссылке (SOU-27). Multipart может быть без лимита; ссылка — нет.
-DEFAULT_URL_MAX_BYTES = 50 * 1024 * 1024
-DEFAULT_URL_MAX_DURATION_SECONDS = 15 * 60
-DEFAULT_URL_TIMEOUT_SECONDS = 120
+# URL ingest defaults (SOU-27). Multipart uploads may be unlimited; a link must not be.
+# Env vars still override these. The duration ceiling includes the default: 150
+# minutes is longer than the old 2 hour clamp, so that clamp moved up with it.
+# RU: Значения по умолчанию для загрузки по ссылке (SOU-27). Multipart может быть
+# без лимита; ссылка — нет. Env по-прежнему перекрывает их. Потолок длительности
+# включает default: 150 минут длиннее старого clamp в 2 часа, поэтому clamp вырос.
+DEFAULT_URL_MAX_BYTES = 1 * 1024 ** 3
+DEFAULT_URL_MAX_DURATION_SECONDS = 150 * 60
+DEFAULT_URL_TIMEOUT_SECONDS = 180
 MIN_URL_DURATION_SECONDS = 1
-MAX_URL_DURATION_SECONDS = 2 * 60 * 60
+MAX_URL_DURATION_SECONDS = DEFAULT_URL_MAX_DURATION_SECONDS
 MIN_URL_TIMEOUT_SECONDS = 5
 MAX_URL_TIMEOUT_SECONDS = 600
 ENV_URL_MAX_BYTES = "SOUNDDECK_URL_MAX_BYTES"
@@ -177,10 +181,10 @@ def resolve_url_max_bytes(raw: str | None = None) -> int:
     """Byte cap for a link download. Never unlimited.
     RU: Потолок байтов для загрузки по ссылке. Никогда не безлимитный.
 
-    ``SOUNDDECK_URL_MAX_BYTES`` when it is a positive integer; otherwise 50 MiB.
-    ``-1`` is not "unlimited" here (unlike multipart uploads).
-    RU: ``SOUNDDECK_URL_MAX_BYTES``, если это положительный int; иначе 50 МиБ.
-    ``-1`` здесь не значит «без лимита» (в отличие от multipart).
+    ``SOUNDDECK_URL_MAX_BYTES`` when it is a positive integer; otherwise 1 GiB
+    (``DEFAULT_URL_MAX_BYTES``). ``-1`` is not "unlimited" here (unlike multipart uploads).
+    RU: ``SOUNDDECK_URL_MAX_BYTES``, если это положительный int; иначе 1 ГиБ
+    (``DEFAULT_URL_MAX_BYTES``). ``-1`` здесь не значит «без лимита» (в отличие от multipart).
     """
     if raw is None:
         raw = os.getenv(ENV_URL_MAX_BYTES)
@@ -209,8 +213,8 @@ def resolve_url_max_bytes(raw: str | None = None) -> int:
 
 
 def resolve_url_max_duration_seconds(raw: str | None = None) -> int:
-    """Duration cap in seconds (default 15 minutes, clamp 1s..2h).
-    RU: Потолок длительности в секундах (default 15 минут, clamp 1с..2ч).
+    """Duration cap in seconds (default 150 minutes, clamp 1s..150min).
+    RU: Потолок длительности в секундах (default 150 минут, clamp 1с..150мин).
     """
     return _parse_positive_int(
         raw,
@@ -222,8 +226,8 @@ def resolve_url_max_duration_seconds(raw: str | None = None) -> int:
 
 
 def resolve_url_timeout_seconds(raw: str | None = None) -> int:
-    """Subprocess timeout for yt-dlp (default 120s, clamp 5s..10min).
-    RU: Таймаут процесса yt-dlp (default 120с, clamp 5с..10мин).
+    """Subprocess timeout for yt-dlp (default 180s, clamp 5s..10min).
+    RU: Таймаут процесса yt-dlp (default 180с, clamp 5с..10мин).
     """
     return _parse_positive_int(
         raw,
