@@ -105,33 +105,33 @@ SOUNDDECK_VERSION=1.0.0+local  # local override
 | | |
 |--|--|
 | **Kind** | Env var (`ENV_URL_MAX_BYTES`) |
-| **Default** | `52428800` (**50 MiB**) |
-| **Defined** | `url_download.resolve_url_max_bytes()` |
+| **Default** | `1073741824` (**1 GiB**) |
+| **Defined** | `DEFAULT_URL_MAX_BYTES` (`1 * 1024 ** 3`) in `url_download.py`, read by `resolve_url_max_bytes()` |
 | **Override** | Env before the request (read per download). Restart not required |
 
-**Parse rules / Правила:** positive integer → byte cap. Missing / empty / `0` / negative / non-integer (including `-1`) → default 50 MiB. This cap is **never** unlimited. If `SOUNDDECK_MAX_UPLOAD_BYTES` is a positive cap smaller than this, the download uses the smaller value so `add_track` can accept the file.
+**Parse rules / Правила:** positive integer → byte cap. Missing / empty / `0` / negative / non-integer (including `-1`) → `DEFAULT_URL_MAX_BYTES` (1 GiB). This cap is **never** unlimited. If `SOUNDDECK_MAX_UPLOAD_BYTES` is a positive cap smaller than this, the download uses the smaller value so `add_track` can accept the file.
 
 ### `SOUNDDECK_URL_MAX_DURATION_SECONDS`
 
 | | |
 |--|--|
 | **Kind** | Env var (`ENV_URL_MAX_DURATION_SECONDS`) |
-| **Default** | `900` (**15 minutes**) |
-| **Defined** | `url_download.resolve_url_max_duration_seconds()` |
+| **Default** | `9000` (**150 minutes**) |
+| **Defined** | `DEFAULT_URL_MAX_DURATION_SECONDS` (`150 * 60`) in `url_download.py`, read by `resolve_url_max_duration_seconds()` |
 | **Override** | Env before the request. Restart not required |
 
-**Parse rules / Правила:** positive integer, clamped to **1…7200** (2 hours). Missing / empty / non-integer / non-positive → 900. yt-dlp `--match-filters "duration <=? N"` rejects a known duration over the cap and still allows a missing duration; a post-download probe (when ffprobe is available) rejects audio longer than the cap plus 1 second.
+**Parse rules / Правила:** positive integer, clamped to **1…9000** (150 minutes, `MAX_URL_DURATION_SECONDS`, same as the default — the old 2 hour ceiling was below 150 minutes). Missing / empty / non-integer / non-positive → `DEFAULT_URL_MAX_DURATION_SECONDS` (9000). yt-dlp `--match-filters "duration <=? N"` rejects a known duration over the cap and still allows a missing duration; a post-download probe (when ffprobe is available) rejects audio longer than the cap plus 1 second.
 
 ### `SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS`
 
 | | |
 |--|--|
 | **Kind** | Env var (`ENV_URL_TIMEOUT_SECONDS`) |
-| **Default** | `120` |
-| **Defined** | `url_download.resolve_url_timeout_seconds()` |
+| **Default** | `180` |
+| **Defined** | `DEFAULT_URL_TIMEOUT_SECONDS` (`180`) in `url_download.py`, read by `resolve_url_timeout_seconds()` |
 | **Override** | Env before the request. Restart not required |
 
-**Parse rules / Правила:** positive integer, clamped to **5…600** seconds. Missing / empty / non-integer / non-positive → 120. The yt-dlp process is killed on timeout → **408** `download_timeout`.
+**Parse rules / Правила:** positive integer, clamped to **5…600** seconds (`MIN_URL_TIMEOUT_SECONDS`…`MAX_URL_TIMEOUT_SECONDS`). Missing / empty / non-integer / non-positive → `DEFAULT_URL_TIMEOUT_SECONDS` (180). The yt-dlp process is killed on timeout → **408** `download_timeout`.
 
 ---
 
@@ -143,6 +143,6 @@ SOUNDDECK_VERSION=1.0.0+local  # local override
 | `SOUNDDECK_VERSION` | package → git SHA → `unknown` | `version_info.py` + UI/API | Env | `GET /api/settings` → `version` |
 | `MIN_UPLOAD_FREE_BYTES` | 1 GiB | `app.py` | — | **507** `insufficient_disk` |
 | `ALLOWED_EXTENSIONS` | `.mp3` `.wav` `.flac` `.m4a` `.ogg` `.opus` | `sound_manager.py` | — | **400** |
-| `SOUNDDECK_URL_MAX_BYTES` | 50 MiB | `url_download.py` | Env | **400** `download_too_large` |
-| `SOUNDDECK_URL_MAX_DURATION_SECONDS` | 900 | `url_download.py` | Env | **400** `duration_exceeded` |
-| `SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS` | 120 | `url_download.py` | Env | **408** `download_timeout` |
+| `DEFAULT_URL_MAX_BYTES` / `SOUNDDECK_URL_MAX_BYTES` | 1 GiB | `url_download.py` | Env | **400** `download_too_large` |
+| `DEFAULT_URL_MAX_DURATION_SECONDS` / `SOUNDDECK_URL_MAX_DURATION_SECONDS` | 9000 (150 min) | `url_download.py` | Env | **400** `duration_exceeded` |
+| `DEFAULT_URL_TIMEOUT_SECONDS` / `SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS` | 180 | `url_download.py` | Env | **408** `download_timeout` |

@@ -167,6 +167,10 @@ def test_resolve_url_caps_and_effective_bytes(monkeypatch):
     monkeypatch.delenv("SOUNDDECK_URL_MAX_BYTES", raising=False)
     monkeypatch.delenv("SOUNDDECK_URL_MAX_DURATION_SECONDS", raising=False)
     monkeypatch.delenv("SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS", raising=False)
+    assert DEFAULT_URL_MAX_BYTES == 1 * 1024 ** 3
+    assert DEFAULT_URL_MAX_DURATION_SECONDS == 150 * 60
+    assert DEFAULT_URL_TIMEOUT_SECONDS == 180
+    assert MAX_URL_DURATION_SECONDS == DEFAULT_URL_MAX_DURATION_SECONDS
     assert resolve_url_max_bytes() == DEFAULT_URL_MAX_BYTES
     assert resolve_url_max_bytes("-1") == DEFAULT_URL_MAX_BYTES
     assert resolve_url_max_bytes("0") == DEFAULT_URL_MAX_BYTES
@@ -174,10 +178,13 @@ def test_resolve_url_caps_and_effective_bytes(monkeypatch):
     assert resolve_url_max_bytes("4096") == 4096
     assert resolve_url_max_duration_seconds() == DEFAULT_URL_MAX_DURATION_SECONDS
     assert resolve_url_max_duration_seconds("45") == 45
+    assert resolve_url_max_duration_seconds("9000") == 9000
     assert resolve_url_max_duration_seconds("999999") == MAX_URL_DURATION_SECONDS
+    assert duration_error_message(DEFAULT_URL_MAX_DURATION_SECONDS).endswith("(максимум 150 мин)")
     assert resolve_url_timeout_seconds() == DEFAULT_URL_TIMEOUT_SECONDS
     assert resolve_url_timeout_seconds("30") == 30
     assert resolve_url_timeout_seconds("1") == 5
+    assert resolve_url_timeout_seconds("180") == 180
     # Unlimited uploads (-1) do not lift the URL byte cap.
     # RU: Безлимитная загрузка (-1) не снимает потолок байтов у ссылки.
     assert effective_max_bytes(-1, 1000) == 1000
@@ -525,7 +532,10 @@ def test_from_url_duration_filter_and_probe(flask_client, monkeypatch):
         return _completed(
             cmd,
             code=1,
-            stdout="long video does not pass filter (duration <=? 900), skipping ..",
+            stdout=(
+                "long video does not pass filter "
+                f"(duration <=? {DEFAULT_URL_MAX_DURATION_SECONDS}), skipping .."
+            ),
         )
 
     _install_runner(monkeypatch, _filtered)
