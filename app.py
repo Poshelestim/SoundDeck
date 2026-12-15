@@ -511,11 +511,11 @@ def _register_routes(flask_app: Flask) -> None:
 
         JSON body: ``url`` (required), optional ``nickname``, optional ``tags``
         (list or comma string — same parser as upload). yt-dlp downloads the
-        best audio (no mp3 transcode). Opus is stored as ``.opus`` and AAC as
-        ``.m4a`` (stream copy when a remux is enough); any other codec is
-        encoded to Opus. The file goes through ``SoundManager.add_track``:
+        best audio (no mp3 transcode). The stored file is always ``.opus``:
+        Opus is stream-copied when a remux is enough, and AAC and every other
+        codec are encoded to Opus. The file goes through ``SoundManager.add_track``:
         library row, tags, loudness, SHA-256 content hash, allow-listed
-        extension, and ``uploads/<uuid>.opus`` or ``uploads/<uuid>.m4a``.
+        extension, and ``uploads/<uuid>.opus``.
         The temp dir and any video file are deleted.
 
         Same disk guard as ``POST /api/tracks`` (507 ``insufficient_disk``).
@@ -524,11 +524,11 @@ def _register_routes(flask_app: Flask) -> None:
         This route does not accept a local video file (that is a separate feature).
         RU: JSON: ``url`` (обязателен), необязательные ``nickname`` и ``tags``
         (список или строка через запятую — тот же парсер, что у загрузки).
-        yt-dlp скачивает лучшее аудио (без перекодирования в mp3). Opus
-        хранится как ``.opus``, AAC — как ``.m4a`` (copy потока, если хватает
-        remux); иной кодек кодируется в Opus. Файл идёт через
+        yt-dlp скачивает лучшее аудио (без перекодирования в mp3). Файл всегда
+        ``.opus``: Opus копируется потоком, если хватает remux, а AAC и любой
+        другой кодек кодируются в Opus. Файл идёт через
         ``SoundManager.add_track``: строка библиотеки, теги, громкость, SHA-256,
-        allow-list расширение и ``uploads/<uuid>.opus`` или ``uploads/<uuid>.m4a``.
+        allow-list расширение и ``uploads/<uuid>.opus``.
         Временный каталог и видео удаляются.
 
         Тот же disk guard, что у ``POST /api/tracks`` (507 ``insufficient_disk``).

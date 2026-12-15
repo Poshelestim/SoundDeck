@@ -1,15 +1,15 @@
 """Download audio from an http(s) link via yt-dlp and register it as a library track.
 RU: Скачивает аудио по http(s)-ссылке через yt-dlp и регистрирует его как трек библиотеки.
 
-Downloads the best audio and does not transcode it to mp3. Opus is saved as
-``.opus`` and AAC as ``.m4a``, remuxed with stream copy when the container
-differs. Any other codec is encoded to Opus once. Video is not kept.
+Downloads the best audio and does not transcode it to mp3. The stored file is
+always ``.opus``. An Opus source is kept or remuxed with stream copy. Every
+other codec, including AAC, is encoded to Opus once. Video is not kept.
 The file is registered through ``SoundManager.add_track`` — the same path as a
 multipart upload (library row, tags, loudness, content hash, allowed extension,
 ``data/uploads/<uuid><ext>``).
-RU: Скачивает лучшее аудио и не перекодирует его в mp3. Opus сохраняется как
-``.opus``, AAC — как ``.m4a``, с remux/copy если контейнер другой. Иной кодек
-один раз кодируется в Opus. Видео не хранится.
+RU: Скачивает лучшее аудио и не перекодирует его в mp3. Сохранённый файл всегда
+``.opus``. Источник Opus остаётся или remux-ится с copy потока. Любой другой
+кодек, включая AAC, один раз кодируется в Opus. Видео не хранится.
 Файл регистрируется через ``SoundManager.add_track`` — тот же путь, что и
 multipart-загрузка (строка библиотеки, теги, громкость, content hash,
 разрешённое расширение, ``data/uploads/<uuid><ext>``).
@@ -52,17 +52,16 @@ ENV_URL_TIMEOUT_SECONDS = "SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS"
 # Temp dirs under the uploads volume; scrubbed on startup if a download is killed.
 # RU: Временные каталоги на томе uploads; при убитом скачивании чистятся на старте.
 DOWNLOAD_WORKDIR_PREFIX = ".ytdlp-"
-# Stored containers for a link. Opus stays Opus; AAC stays AAC in an m4a.
-# RU: Контейнеры ссылки. Opus остаётся Opus; AAC остаётся AAC в m4a.
+# A link is always stored as Opus. An Opus source is copied; anything else is encoded.
+# RU: Ссылка всегда хранится как Opus. Источник Opus копируется; остальное кодируется.
 OPUS_EXTENSION = ".opus"
-M4A_EXTENSION = ".m4a"
-# Used only when the source codec is neither opus nor aac.
-# RU: Только если исходный кодек не opus и не aac.
+# Bitrate for the encode path (AAC, mp3, and every codec other than Opus).
+# RU: Битрейт пути кодирования (AAC, mp3 и любой кодек кроме Opus).
 OPUS_ENCODE_BITRATE = "128k"
 # Probe may round a clip a fraction past the metadata cap; allow one second of slack.
 # RU: Probe может округлить клип чуть выше потолка метаданных; допуск одна секунда.
 DURATION_PROBE_SLACK_SECONDS = 1.0
-_FINAL_EXTENSIONS = {OPUS_EXTENSION, M4A_EXTENSION}
+_FINAL_EXTENSIONS = {OPUS_EXTENSION}
 # Sidecar / partial names yt-dlp may leave next to the media file.
 # RU: Соседние / частичные имена, которые yt-dlp может оставить рядом с медиа.
 _JUNK_SUFFIXES = {
@@ -280,17 +279,19 @@ def build_ytdlp_command(
 
     ``-f bestaudio/best`` prefers an audio-only format. There is no ``-x`` and no
     ``--audio-format``: yt-dlp's extract-audio "best" path re-encodes unknown
-    codecs to mp3, and a fixed ``--audio-format opus`` would re-encode AAC.
-    This process only downloads. ``plan_audio_action`` then keeps Opus/AAC via
-    stream copy or encodes anything else to Opus. ``--no-keep-video`` stays set
+    codecs to mp3, and ``--audio-format opus`` can re-encode an Opus source.
+    This process only downloads. ``plan_audio_action`` then remuxes Opus with
+    stream copy and encodes every other codec, including AAC, to Opus.
+    ``--no-keep-video`` stays set
     so a post-processor cannot retain video. ``--ignore-config`` blocks a user
     yt-dlp config from turning that back on. The output template is relative;
     the caller sets ``cwd`` to the temp directory.
     RU: ``-f bestaudio/best`` предпочитает формат только с аудио. Нет ``-x`` и
     ``--audio-format``: путь extract-audio "best" у yt-dlp перекодирует неизвестные
-    кодеки в mp3, а фиксированный ``--audio-format opus`` перекодировал бы AAC.
-    Этот процесс только скачивает. Дальше ``plan_audio_action`` оставляет Opus/AAC
-    через copy потока или кодирует всё остальное в Opus. ``--no-keep-video`` включён,
+    кодеки в mp3, а ``--audio-format opus`` может перекодировать источник Opus.
+    Этот процесс только скачивает. Дальше ``plan_audio_action`` remux-ит Opus
+    через copy потока и кодирует любой другой кодек, включая AAC, в Opus.
+    ``--no-keep-video`` включён,
     чтобы постпроцессор не сохранил видео. ``--ignore-config`` не даёт пользовательскому
     конфигу yt-dlp включить это обратно. Шаблон относительный; вызывающий ставит
     ``cwd`` во временный каталог.
@@ -360,14 +361,14 @@ def plan_audio_action(codec: str | None, suffix: str) -> tuple[str, str]:
     RU: Выбирает расширение и нужно ли копировать поток или кодировать.
 
     Returns ``(suffix, action)`` with action ``keep``, ``remux``, or ``encode``.
-    Opus → ``.opus`` (keep when the file is already ``.opus``, otherwise remux
-    with stream copy). AAC / m4a → ``.m4a`` the same way. Any other codec is
-    encoded to Opus. Unknown codec on an already-final container is ``keep``
-    so a copy is not re-encoded.
+    The stored suffix is always ``.opus``. Opus is kept when the file is already
+    ``.opus``, otherwise remuxed with stream copy. AAC and every other codec are
+    encoded. Unknown codec on an already-``.opus`` file is ``keep`` so a copy
+    is not re-encoded.
     RU: Возвращает ``(suffix, action)``: ``keep``, ``remux`` или ``encode``.
-    Opus → ``.opus`` (keep, если файл уже ``.opus``, иначе remux с copy потока).
-    AAC / m4a → ``.m4a`` так же. Иной кодек кодируется в Opus. Неизвестный кодек
-    в уже итоговом контейнере — ``keep``, без перекодирования.
+    Расширение всегда ``.opus``. Opus остаётся, если файл уже ``.opus``, иначе
+    remux с copy потока. AAC и любой другой кодек кодируются. Неизвестный кодек
+    в уже ``.opus`` файле — ``keep``, без перекодирования.
     """
     ext = (suffix or "").lower()
     normalized = _normalize_codec_name(codec)
@@ -375,10 +376,6 @@ def plan_audio_action(codec: str | None, suffix: str) -> tuple[str, str]:
         if ext == OPUS_EXTENSION:
             return OPUS_EXTENSION, "keep"
         return OPUS_EXTENSION, "remux"
-    if normalized == "aac" or (normalized is None and ext == M4A_EXTENSION):
-        if ext == M4A_EXTENSION:
-            return M4A_EXTENSION, "keep"
-        return M4A_EXTENSION, "remux"
     return OPUS_EXTENSION, "encode"
 
 
@@ -392,17 +389,13 @@ def build_ffmpeg_audio_command(
     """Argv that drops video and either copies or encodes the first audio stream.
     RU: Argv, который убирает видео и копирует либо кодирует первый аудиопоток.
 
-    ``remux`` uses ``-c:a copy`` (no re-encode). ADTS AAC (``.aac``) also gets
-    the bitstream filter required to mux into m4a; an already-packetized mp4/m4a
-    source does not. ``encode`` uses libopus. ``-vn`` and ``-map 0:a:0`` drop
-    the video track.
-    RU: ``remux`` использует ``-c:a copy`` (без перекодирования). ADTS AAC (``.aac``)
-    получает bitstream filter, нужный для mux в m4a; источник mp4/m4a уже в пакетах
-    и filter не получает. ``encode`` использует libopus. ``-vn`` и ``-map 0:a:0``
+    ``remux`` uses ``-c:a copy`` (no re-encode) into ``.opus``. ``encode`` uses
+    libopus, including for AAC. ``-vn`` and ``-map 0:a:0`` drop the video track.
+    RU: ``remux`` использует ``-c:a copy`` (без перекодирования) в ``.opus``.
+    ``encode`` использует libopus, в том числе для AAC. ``-vn`` и ``-map 0:a:0``
     убирают видеодорожку.
     """
     src = Path(source)
-    out = Path(dest)
     binary = ffmpeg_bin or "ffmpeg"
     cmd = [
         binary,
@@ -419,10 +412,6 @@ def build_ffmpeg_audio_command(
     ]
     if action == "remux":
         cmd.extend(["-c:a", "copy"])
-        if out.suffix.lower() == M4A_EXTENSION and src.suffix.lower() in {".aac", ".adts"}:
-            cmd.extend(["-bsf:a", "aac_adtstoasc"])
-        if out.suffix.lower() == M4A_EXTENSION:
-            cmd.extend(["-movflags", "+faststart"])
     elif action == "encode":
         cmd.extend([
             "-c:a",
@@ -436,7 +425,7 @@ def build_ffmpeg_audio_command(
         ])
     else:
         raise ValueError(f"unsupported audio action: {action}")
-    cmd.append(str(out))
+    cmd.append(str(dest))
     return cmd
 
 
@@ -466,12 +455,11 @@ def probe_audio_codec(path: str | Path) -> tuple[bool, str | None]:
     ``probe_ran`` is False when neither ffprobe nor ffmpeg is on PATH.
     ``codec`` is a normalized name, or None when the file has no readable
     audio stream. A missing binary is not the same as "no audio": the caller
-    keeps an already-final ``.opus`` / ``.m4a`` and otherwise reports that
-    FFmpeg is required.
+    keeps an already-final ``.opus`` and otherwise reports that FFmpeg is required.
     RU: ``probe_ran`` False, когда на PATH нет ни ffprobe, ни ffmpeg.
     ``codec`` — нормализованное имя, или None, если читаемого аудиопотока нет.
     Отсутствие бинарника — не то же самое, что «нет аудио»: вызывающий оставляет
-    уже итоговый ``.opus`` / ``.m4a``, иначе сообщает, что нужен FFmpeg.
+    уже итоговый ``.opus``, иначе сообщает, что нужен FFmpeg.
     """
     audio = Path(path)
     if not audio.is_file():
@@ -667,16 +655,16 @@ def _finalize_downloaded_media(
     max_bytes: int,
     timeout: float,
 ) -> Path | None:
-    """Turn the download into one ``.opus`` or ``.m4a`` and delete the rest.
-    RU: Превращает скачанное в один ``.opus`` или ``.m4a`` и удаляет остальное.
+    """Turn the download into one ``.opus`` file and delete the rest.
+    RU: Превращает скачанное в один файл ``.opus`` и удаляет остальное.
 
-    Opus and AAC are not re-encoded: an already-correct container is kept, and
-    any other container is remuxed with ``-c:a copy``. Other codecs are encoded
-    to Opus. Video files and the pre-remux source are unlinked. Returns None
+    Opus is not re-encoded: an ``.opus`` file is kept, and any other container
+    is remuxed with ``-c:a copy``. AAC and every other codec are encoded to
+    Opus. Video files and the pre-conversion source are unlinked. Returns None
     when nothing has a readable audio stream.
-    RU: Opus и AAC не перекодируются: уже верный контейнер остаётся, другой
-    контейнер remux-ится с ``-c:a copy``. Иные кодеки кодируются в Opus.
-    Видео и исходник до remux удаляются. None, если читаемого аудиопотока нет.
+    RU: Opus не перекодируется: файл ``.opus`` остаётся, другой контейнер
+    remux-ится с ``-c:a copy``. AAC и любой другой кодек кодируются в Opus.
+    Видео и исходник до конвертации удаляются. None, если читаемого аудиопотока нет.
     """
     confirmed: list[tuple[Path, str | None]] = []
     blocked_without_ffmpeg = False
