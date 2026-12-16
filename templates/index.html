@@ -574,6 +574,11 @@
       margin: 0 0 10px;
       font-size: 1rem;
     }
+    #text-modal-tag-chips {
+      max-height: min(30vh, 180px);
+      overflow-y: auto;
+      overflow-wrap: anywhere;
+    }
     .modal .message {
       margin: 0;
       color: var(--muted);
@@ -822,6 +827,10 @@
         <label id="text-modal-label" for="text-modal-input">Value</label>
         <input id="text-modal-input" type="text" autocomplete="off">
       </div>
+      <div id="text-modal-tags" class="tag-suggest" hidden>
+        <p class="suggest-label">Теги библиотеки (нажмите, чтобы добавить)</p>
+        <div id="text-modal-tag-chips" class="suggest-chips"></div>
+      </div>
       <div class="row">
         <button id="text-modal-cancel" class="ghost" type="button">Отмена</button>
         <button id="text-modal-ok" class="primary" type="button">Сохранить</button>
@@ -869,6 +878,8 @@
     const textModalTitle = document.getElementById("text-modal-title");
     const textModalLabel = document.getElementById("text-modal-label");
     const textModalInput = document.getElementById("text-modal-input");
+    const textModalTags = document.getElementById("text-modal-tags");
+    const textModalTagChips = document.getElementById("text-modal-tag-chips");
     const textModalCancel = document.getElementById("text-modal-cancel");
     const textModalOk = document.getElementById("text-modal-ok");
     const confirmModal = document.getElementById("confirm-modal");
@@ -982,13 +993,20 @@
 
     /** In-page prompt replacement — window.prompt is often blocked in embedded browsers.
         RU: In-page замена prompt — window.prompt часто блокируется во встроенных браузерах. */
-    function askText({ title, label, value = "" }) {
+    function askText({ title, label, value = "", tagChoices = [] }) {
       return new Promise((resolve) => {
         if (textModalResolver) closeTextModal(null);
         textModalResolver = resolve;
         textModalTitle.textContent = title;
         textModalLabel.textContent = label;
         textModalInput.value = value;
+        textModalTags.hidden = !tagChoices.length;
+        renderTagChips(textModalTagChips, tagChoices, tag => {
+          textModalInput.value = uniqueTags([...parseTagsInput(textModalInput.value), tag]).join(", ");
+          syncTagChips(textModalTagChips, textModalInput.value);
+          textModalInput.focus();
+        });
+        syncTagChips(textModalTagChips, value);
         textModal.classList.add("open");
         textModal.setAttribute("aria-hidden", "false");
         setTimeout(() => {
@@ -1023,8 +1041,11 @@
     textModal.addEventListener("click", (e) => {
       if (e.target === textModal) closeTextModal(null);
     });
-    textModalInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
+    textModalInput.addEventListener("input", () => {
+      if (!textModalTags.hidden) syncTagChips(textModalTagChips, textModalInput.value);
+    });
+    textModal.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.target === textModalInput) {
         e.preventDefault();
         closeTextModal(textModalInput.value);
       } else if (e.key === "Escape") {
@@ -1200,31 +1221,33 @@
     }
 
     /**
-     * Parse the upload tags input into a trimmed list (comma-separated).
-     * RU: Парсит поле тегов загрузки в обрезанный список (через запятую).
+     * Parse comma-separated tags for upload and editing.
+     * RU: Разбирает теги через запятую при загрузке и редактировании.
      */
     function parseTagsInput(raw) {
-      return String(raw || "")
-        .split(",")
-        .map(t => t.trim())
-        .filter(Boolean);
+      return uniqueTags(String(raw || "").split(","));
     }
 
     /**
-     * Write tags back into the upload input (comma + space), preserving order/dedupe.
-     * RU: Пишет теги обратно в поле загрузки (запятая + пробел), без дублей, с порядком.
+     * Preserve the first spelling and order of each tag.
+     * RU: Сохраняет первое написание и порядок тегов.
      */
-    function setUploadTags(tags) {
+    function uniqueTags(tags) {
       const seen = new Set();
       const next = [];
       for (const tag of tags) {
-        const fold = String(tag).toLowerCase();
+        const text = String(tag).trim();
+        const fold = text.toLowerCase();
         if (!fold || seen.has(fold)) continue;
         seen.add(fold);
-        next.push(String(tag).trim());
+        next.push(text);
       }
-      uploadTagsInput.value = next.join(", ");
-      renderUploadTagSuggestions(uploadSuggestedTags);
+      return next;
+    }
+
+    function setUploadTags(tags) {
+      uploadTagsInput.value = uniqueTags(tags).join(", ");
+      syncUploadTagSuggestions();
     }
 
     /**
@@ -1232,44 +1255,45 @@
      * RU: Добавляет один предложенный тег в поле (подтверждение пользователем).
      */
     function acceptSuggestedTag(tag) {
-      const current = parseTagsInput(uploadTagsInput.value);
-      const fold = String(tag).toLowerCase();
-      if (!current.some(t => t.toLowerCase() === fold)) current.push(tag);
-      setUploadTags(current);
+      setUploadTags([...parseTagsInput(uploadTagsInput.value), tag]);
     }
 
-    /**
-     * Render suggestion chips; click accepts into the tags field (never auto-fills).
-     * RU: Рисует чипы подсказок; клик добавляет в поле тегов (без автозаполнения).
-     */
-    function renderUploadTagSuggestions(suggested) {
-      uploadSuggestedTags = Array.isArray(suggested) ? suggested.slice() : [];
-      tagSuggestChips.innerHTML = "";
-      if (!uploadSuggestedTags.length) {
-        tagSuggestBox.hidden = true;
-        return;
-      }
-      tagSuggestBox.hidden = false;
-      const inTags = new Set(parseTagsInput(uploadTagsInput.value).map(t => t.toLowerCase()));
-      for (const tag of uploadSuggestedTags) {
+    function renderTagChips(container, tags, onPick) {
+      container.replaceChildren();
+      for (const tag of tags) {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "suggest-chip";
         btn.textContent = tag;
-        const already = inTags.has(String(tag).toLowerCase());
-        if (already) {
-          btn.classList.add("in-tags");
-          btn.disabled = true;
-          btn.title = "Уже в поле тегов";
-        } else {
-          btn.title = "Добавить тег";
-          btn.onclick = () => acceptSuggestedTag(tag);
-        }
-        tagSuggestChips.appendChild(btn);
+        btn.onclick = () => onPick(tag);
+        container.appendChild(btn);
       }
-      const pending = uploadSuggestedTags.filter(t => !inTags.has(String(t).toLowerCase()));
-      btnSuggestApplyAll.hidden = pending.length === 0;
-      btnSuggestApplyAll.disabled = pending.length === 0;
+    }
+
+    /** Update disabled states without rebuilding the library list on every keystroke.
+        RU: Обновляет доступность кнопок без пересоздания списка при каждом вводе. */
+    function syncTagChips(container, value) {
+      const inTags = new Set(parseTagsInput(value).map(t => t.toLowerCase()));
+      for (const btn of container.children) {
+        const already = inTags.has(btn.textContent.toLowerCase());
+        btn.classList.toggle("in-tags", already);
+        btn.disabled = already;
+        btn.title = already ? "Уже в поле тегов" : "Добавить тег";
+      }
+    }
+
+    function renderUploadTagSuggestions(suggested) {
+      uploadSuggestedTags = Array.isArray(suggested) ? suggested.slice() : [];
+      tagSuggestBox.hidden = !uploadSuggestedTags.length;
+      renderTagChips(tagSuggestChips, uploadSuggestedTags, acceptSuggestedTag);
+      syncUploadTagSuggestions();
+    }
+
+    function syncUploadTagSuggestions() {
+      syncTagChips(tagSuggestChips, uploadTagsInput.value);
+      const allAdded = !tagSuggestChips.querySelector("button:enabled");
+      btnSuggestApplyAll.hidden = allAdded;
+      btnSuggestApplyAll.disabled = allAdded;
     }
 
     /**
@@ -1312,20 +1336,9 @@
       refreshUploadTagSuggestions().catch(() => {});
     });
     uploadNicknameInput.addEventListener("input", scheduleUploadTagSuggestions);
-    uploadTagsInput.addEventListener("input", () => {
-      renderUploadTagSuggestions(uploadSuggestedTags);
-    });
+    uploadTagsInput.addEventListener("input", syncUploadTagSuggestions);
     btnSuggestApplyAll.addEventListener("click", () => {
-      const current = parseTagsInput(uploadTagsInput.value);
-      const foldSet = new Set(current.map(t => t.toLowerCase()));
-      for (const tag of uploadSuggestedTags) {
-        const fold = String(tag).toLowerCase();
-        if (!foldSet.has(fold)) {
-          current.push(tag);
-          foldSet.add(fold);
-        }
-      }
-      setUploadTags(current);
+      setUploadTags([...parseTagsInput(uploadTagsInput.value), ...uploadSuggestedTags]);
     });
 
     /**
@@ -1571,14 +1584,14 @@
           } catch (e) { toast(e.message, true); }
         };
         li.querySelector('[data-act="tags"]').onclick = async () => {
-          const current = (Array.isArray(t.tags) ? t.tags : []).join(", ");
           const next = await askText({
-            title: "Tags",
+            title: "Теги трека",
             label: "Теги через запятую",
-            value: current,
+            value: uniqueTags(tags).join(", "),
+            tagChoices: availableTagsCache,
           });
           if (next == null) return;
-          const nextTags = next.split(",").map(s => s.trim()).filter(Boolean);
+          const nextTags = parseTagsInput(next);
           try {
             await api(`/api/tracks/${t.id}`, { method: "PATCH", body: JSON.stringify({ tags: nextTags }) });
             await refreshTracks();
