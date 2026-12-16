@@ -50,7 +50,7 @@ def test_asktext_modal_markup_and_handlers(flask_client):
         html,
     )
     assert re.search(
-        r'data-act="tags"[\s\S]*?askText\(\{[\s\S]*?title:\s*"Tags"',
+        r'data-act="tags"[\s\S]*?askText\(\{[\s\S]*?title:\s*"Теги трека"',
         html,
     )
     assert 'JSON.stringify({ nickname: next })' in html
@@ -61,6 +61,21 @@ def test_asktext_modal_markup_and_handlers(flask_client):
     assert 'JSON.stringify({ volume: next })' in html
     assert "preview.volume = Math.min(1, clampVolume(t.volume))" in html
     assert "function clampVolume" in html
+
+
+def test_track_tag_picker_uses_library_cache(flask_client):
+    """Only individual track edits offer the cached library tags.
+    RU: Только при правке одного трека предлагаются теги из кэша библиотеки.
+    """
+    html = _html(flask_client)
+    assert 'id="text-modal-tags" class="tag-suggest" hidden' in html
+    assert 'id="text-modal-tag-chips"' in html
+    assert html.count("tagChoices: availableTagsCache") == 1
+    edit = html.split("""li.querySelector('[data-act="tags"]')""", 1)[1].split("if (next == null)", 1)[0]
+    assert "tagChoices: availableTagsCache" in edit
+    assert "api(" not in edit
+    assert 'textModalInput.addEventListener("input"' in html
+    assert "const nextTags = parseTagsInput(next)" in html
 
 
 def test_upload_tag_suggestions_contract_in_index(flask_client):
@@ -81,7 +96,7 @@ def test_upload_tag_suggestions_contract_in_index(flask_client):
     assert "/api/tracks/suggest-tags" in html
     # Suggestions stay out of the tags field until the user accepts a chip / apply-all.
     # RU: Подсказки не попадают в поле тегов, пока пользователь не примет чип / «Добавить все».
-    assert "acceptSuggestedTag(tag)" in html
+    assert "renderTagChips(tagSuggestChips, uploadSuggestedTags, acceptSuggestedTag)" in html
     assert "btnSuggestApplyAll.addEventListener" in html
     # File + nickname drive refreshes; successful upload clears suggestions.
     # RU: Файл + никнейм обновляют подсказки; успешная загрузка их сбрасывает.
@@ -200,10 +215,11 @@ def live_app_url(tmp_library):
     """
     import app as app_module
 
-    upload_dir, db_path, _backgrounds_dir = tmp_library
+    upload_dir, db_path, backgrounds_dir = tmp_library
     flask_app = app_module.create_app(
         upload_dir=upload_dir,
         db_path=db_path,
+        backgrounds_dir=backgrounds_dir,
         start_bot=False,
     )
     flask_app.config["TESTING"] = True
@@ -219,6 +235,15 @@ def live_app_url(tmp_library):
             content_type="multipart/form-data",
         )
         assert res.status_code == 201
+        other = client.post(
+            "/api/tracks",
+            data={
+                "file": (io.BytesIO(make_wav_bytes(seed="other.wav")), "other.wav"),
+                "tags": "Old, Sound FX",
+            },
+            content_type="multipart/form-data",
+        )
+        assert other.status_code == 201
 
     server = make_server("127.0.0.1", 0, flask_app, threaded=True)
     port = server.server_port
@@ -295,15 +320,32 @@ def test_selenium_rename_and_tags_modal(live_app_url):
         driver.find_element(By.ID, "text-modal-ok").click()
         wait.until(lambda _d: first_name() == "SeleniumRename")
 
-        # Tags via modal OK.
-        # RU: Теги через модал (OK).
+        # Mix a library tag and free text; changing case must not create duplicates.
+        # RU: Добавляем тег из библиотеки и свой; смена регистра не создаёт дублей.
+        driver.find_element(By.CSS_SELECTOR, '#track-list > li.item [data-act="tags"]').click()
+        inp = wait.until(EC.visibility_of_element_located((By.ID, "text-modal-input")))
+        chips = driver.find_elements(By.CSS_SELECTOR, "#text-modal-tag-chips button")
+        assert [chip.text.lower() for chip in chips] == ["old", "sound fx"]
+        assert not chips[0].is_enabled()
+        chips[1].click()
+        assert inp.get_attribute("value") == "old, Sound FX"
+        assert not chips[1].is_enabled()
+        inp.send_keys(", sound fx, Extra")
+        driver.find_element(By.ID, "text-modal-ok").click()
+        wait.until(lambda _d: first_chips() == ["old", "Sound FX", "Extra"])
+
+        # Clearing the input re-enables the choices; manual replacement still works.
+        # RU: Очистка поля снова включает кнопки; ручная замена по-прежнему работает.
         driver.find_element(By.CSS_SELECTOR, '#track-list > li.item [data-act="tags"]').click()
         wait.until(EC.visibility_of_element_located((By.ID, "text-modal-input")))
         inp = driver.find_element(By.ID, "text-modal-input")
         inp.clear()
         inp.send_keys("selenium, modal")
+        assert all(c.is_enabled() for c in driver.find_elements(By.CSS_SELECTOR, "#text-modal-tag-chips button"))
         driver.find_element(By.ID, "text-modal-ok").click()
         wait.until(lambda _d: first_chips() == ["selenium", "modal"])
         assert first_name() == "SeleniumRename"
+        driver.find_element(By.CSS_SELECTOR, '#track-list > li.item [data-act="rename"]').click()
+        assert not driver.find_element(By.ID, "text-modal-tags").is_displayed()
     finally:
         driver.quit()
