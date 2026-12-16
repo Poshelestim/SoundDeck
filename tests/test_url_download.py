@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import re
 import socket
 import subprocess
@@ -126,6 +127,106 @@ def _post(client, url=_URL, **extra):
     """
     body = {"url": url, **extra}
     return client.post("/api/tracks/from-url", json=body)
+
+
+@pytest.mark.parametrize(
+    ("returncode", "has_audio", "diagnostic", "reason"),
+    [
+        (0, True, "", None),
+        (101, True, "", None),
+        (1, False, "HTTP Error 403", "download_failed"),
+        (0, True, "does not pass filter", "duration_exceeded"),
+        (0, False, "", "no_audio"),
+    ],
+)
+def test_ytdlp_result_log(
+    sound_manager, monkeypatch, caplog, returncode, has_audio, diagnostic, reason
+):
+    """Log the usable result and process time, never the URL, title, argv or streams.
+    RU: Логируем итог и время процесса, но не URL, название, команду или потоки вывода.
+    """
+    sound_manager.set_auto_loudness(False)
+    monkeypatch.setenv("SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS", "17")
+    url = "https://user:secret-password@private.example/secret-path?token=secret-token"
+
+    def _runner(cmd, *, timeout, cwd):
+        if has_audio:
+            (Path(cwd) / "private-title.opus").write_bytes(b"opus")
+        return _completed(
+            cmd, returncode, f"private-stdout {url}", f"{diagnostic}\nprivate-stderr {cwd}"
+        )
+
+    _install_runner(monkeypatch, _runner)
+    with caplog.at_level(logging.INFO), patch("url_download.monotonic", side_effect=[1, 1.125]):
+        if reason:
+            with pytest.raises(SoundManagerError) as exc:
+                ingest_url_as_track(sound_manager, url)
+            assert exc.value.code == reason
+        else:
+            assert ingest_url_as_track(sound_manager, url)["originalName"] == "private-title.opus"
+
+    events = [
+        (r.levelno, r.message) for r in caplog.records
+        if r.name == "sounddeck.url_download" and r.message.startswith("yt-dlp ")
+    ]
+    start, result = events
+    assert start[0] == logging.INFO and "start timeout_s=17" in start[1]
+    assert result[0] == (logging.WARNING if reason else logging.INFO)
+    assert (f"failed reason={reason}" if reason else "succeeded") in result[1]
+    assert f"returncode={returncode} elapsed_ms=125" in result[1]
+    for marker in (
+        "private-", "secret-", "private.example", "--ignore-config", ".ytdlp-",
+        str(sound_manager.upload_dir), "HTTP Error", "does not pass filter",
+    ):
+        assert marker not in caplog.text
+
+
+@pytest.mark.parametrize("reason", ["download_timeout", "downloader_unavailable", "process_error"])
+def test_ytdlp_log_without_exit_code(sound_manager, monkeypatch, caplog, reason):
+    """Exceptions can contain argv, output and paths; keep only the failure category.
+    RU: Исключения могут содержать команду, вывод и пути; оставляем только категорию ошибки.
+    """
+
+    def _runner(cmd, *, timeout, cwd):
+        if reason == "download_timeout":
+            raise subprocess.TimeoutExpired(cmd, timeout, output=b"private-out", stderr=b"private-err")
+        if reason == "downloader_unavailable":
+            raise SoundManagerError("private-message", 503, code=reason)
+        raise OSError(f"private-message {cwd}")
+
+    _install_runner(monkeypatch, _runner)
+    monkeypatch.setenv("SOUNDDECK_URL_DOWNLOAD_TIMEOUT_SECONDS", "17")
+    error = OSError if reason == "process_error" else SoundManagerError
+    with caplog.at_level(logging.INFO), pytest.raises(error):
+        ingest_url_as_track(sound_manager, _URL)
+    warnings = [r.message for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and f"yt-dlp failed reason={reason}" in warnings[0]
+    assert "elapsed_ms=" in warnings[0] and "returncode=" not in warnings[0]
+    if reason == "download_timeout":
+        assert "timeout_s=17" in warnings[0]
+    for marker in ("private-", "example.com", "--ignore-config", ".ytdlp-", "Traceback"):
+        assert marker not in caplog.text
+
+
+def test_ytdlp_media_failure_log(sound_manager, monkeypatch, caplog):
+    """A failed remux must not expose the downloaded title or FFmpeg diagnostics.
+    RU: Неудачный remux не должен раскрывать название скачанного файла и вывод FFmpeg.
+    """
+
+    def _runner(cmd, *, timeout, cwd):
+        (Path(cwd) / "private-title.webm").write_bytes(b"opus")
+        return _completed(cmd)
+
+    _install_runner(monkeypatch, _runner)
+    monkeypatch.setattr("url_download.shutil.which", lambda _: "ffmpeg")
+    failed = _completed([], code=3, stderr="private-diagnostic")
+    with caplog.at_level(logging.INFO), patch("url_download.subprocess.run", return_value=failed):
+        with pytest.raises(SoundManagerError) as exc:
+            ingest_url_as_track(sound_manager, _URL)
+    assert exc.value.code == "extractor_unavailable"
+    assert "ffmpeg remux failed returncode=3" in caplog.text
+    assert "reason=extractor_unavailable returncode=0" in caplog.text
+    assert "private-" not in caplog.text
 
 
 def test_build_ytdlp_command_extracts_audio_without_keeping_video(tmp_path):
