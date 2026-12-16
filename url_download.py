@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from time import monotonic
 from urllib.parse import urlparse
 
 from media_duration import probe_duration_seconds
@@ -158,10 +159,10 @@ def _parse_positive_int(
     try:
         value = int(text, 10)
     except ValueError:
-        logger.warning("Invalid %s=%r; using default %s", env_name, raw, default)
+        logger.warning("Invalid %s; using default %s", env_name, default)
         return default
     if value <= 0:
-        logger.warning("Non-positive %s=%r; using default %s", env_name, raw, default)
+        logger.warning("Non-positive %s; using default %s", env_name, default)
         return default
     if value < minimum or value > maximum:
         clamped = min(maximum, max(minimum, value))
@@ -195,17 +196,15 @@ def resolve_url_max_bytes(raw: str | None = None) -> int:
         value = int(text, 10)
     except ValueError:
         logger.warning(
-            "Invalid %s=%r; using default %s",
+            "Invalid %s; using default %s",
             ENV_URL_MAX_BYTES,
-            raw,
             DEFAULT_URL_MAX_BYTES,
         )
         return DEFAULT_URL_MAX_BYTES
     if value <= 0:
         logger.warning(
-            "Non-positive %s=%r; using default %s",
+            "Non-positive %s; using default %s",
             ENV_URL_MAX_BYTES,
-            raw,
             DEFAULT_URL_MAX_BYTES,
         )
         return DEFAULT_URL_MAX_BYTES
@@ -545,18 +544,13 @@ def transcode_audio(
         dest.unlink(missing_ok=True)
         logger.warning("ffmpeg %s timed out after %ss", action, timeout)
         raise SoundManagerError(TIMEOUT_ERROR_RU, 408, code="download_timeout") from None
-    except OSError as exc:
+    except OSError:
         dest.unlink(missing_ok=True)
-        logger.warning("ffmpeg %s failed to start: %s", action, exc)
+        logger.warning("ffmpeg %s failed to start", action)
         raise SoundManagerError(FFMPEG_ERROR_RU, 503, code="extractor_unavailable") from None
     if completed.returncode != 0 or not dest.is_file() or dest.stat().st_size <= 0:
         dest.unlink(missing_ok=True)
-        logger.warning(
-            "ffmpeg %s exit %s: %s",
-            action,
-            completed.returncode,
-            (completed.stderr or "").strip()[-500:],
-        )
+        logger.warning("ffmpeg %s failed returncode=%s", action, completed.returncode)
         raise SoundManagerError(FFMPEG_ERROR_RU, 503, code="extractor_unavailable")
 
 
@@ -605,7 +599,7 @@ def scrub_incomplete_downloads(upload_dir: str | Path) -> list[str]:
         shutil.rmtree(child, ignore_errors=True)
         if not child.exists():
             removed.append(child.name)
-            logger.info("removed incomplete URL download dir %s", child.name)
+            logger.info("removed incomplete URL download dir")
     return removed
 
 
@@ -701,20 +695,13 @@ def _finalize_downloaded_media(
         )
 
     dest_suffix, action = plan_audio_action(codec, chosen.suffix)
+    logger.info("URL audio %s", action)
     if action == "keep":
-        logger.info("URL audio keep %s (%s)", chosen.name, codec or "unprobed")
         return chosen
 
     dest = chosen.with_name(f"{chosen.stem}{dest_suffix}")
     if dest.resolve() == chosen.resolve():
         dest = chosen.with_name(f"{chosen.stem}.sounddeck{dest_suffix}")
-    logger.info(
-        "URL audio %s %s (%s) -> %s",
-        action,
-        chosen.name,
-        codec,
-        dest.name,
-    )
     transcode_audio(chosen, dest, action=action, timeout=timeout)
     if chosen.resolve() != dest.resolve():
         chosen.unlink(missing_ok=True)
@@ -801,19 +788,69 @@ def _download_audio_file(
         max_duration_seconds=max_duration_seconds,
         socket_timeout=socket_timeout,
     )
+    logger.info(
+        "yt-dlp start timeout_s=%s max_bytes=%s max_duration_s=%s",
+        timeout_seconds,
+        max_bytes,
+        max_duration_seconds,
+    )
+    started = monotonic()
     try:
         completed = run_ytdlp(cmd, timeout=timeout_seconds, cwd=work_dir)
     except subprocess.TimeoutExpired:
-        logger.warning("yt-dlp timed out after %ss", timeout_seconds)
-        raise SoundManagerError(TIMEOUT_ERROR_RU, 408, code="download_timeout") from None
-
-    text = f"{completed.stdout or ''}\n{completed.stderr or ''}"
-    if completed.returncode != 0:
         logger.warning(
-            "yt-dlp exit %s: %s",
-            completed.returncode,
-            text.strip()[-500:],
+            "yt-dlp failed reason=download_timeout timeout_s=%s elapsed_ms=%.0f",
+            timeout_seconds,
+            (monotonic() - started) * 1000,
         )
+        raise SoundManagerError(TIMEOUT_ERROR_RU, 408, code="download_timeout") from None
+    except (SoundManagerError, OSError) as exc:
+        logger.warning(
+            "yt-dlp failed reason=%s elapsed_ms=%.0f",
+            exc.code if isinstance(exc, SoundManagerError) else "process_error",
+            (monotonic() - started) * 1000,
+        )
+        raise
+
+    # Time only yt-dlp, but judge the result by usable audio, not just the exit code.
+    # RU: Измеряем только yt-dlp, но судим о результате по аудио, а не только по коду выхода.
+    elapsed_ms = (monotonic() - started) * 1000
+    try:
+        audio = _audio_from_ytdlp_result(
+            completed,
+            work_dir,
+            max_bytes=max_bytes,
+            max_duration_seconds=max_duration_seconds,
+            timeout_seconds=timeout_seconds,
+        )
+    except (SoundManagerError, OSError) as exc:
+        logger.warning(
+            "yt-dlp download failed reason=%s returncode=%s elapsed_ms=%.0f",
+            exc.code if isinstance(exc, SoundManagerError) else "media_io_error",
+            completed.returncode,
+            elapsed_ms,
+        )
+        raise
+    logger.info(
+        "yt-dlp download succeeded returncode=%s elapsed_ms=%.0f",
+        completed.returncode,
+        elapsed_ms,
+    )
+    return audio
+
+
+def _audio_from_ytdlp_result(
+    completed: subprocess.CompletedProcess[str],
+    work_dir: Path,
+    *,
+    max_bytes: int,
+    max_duration_seconds: int,
+    timeout_seconds: int,
+) -> Path:
+    """Check the captured output and validate the extracted audio without logging raw data.
+    RU: Проверяет вывод процесса и извлечённое аудио, не записывая исходные данные в лог.
+    """
+    text = f"{completed.stdout or ''}\n{completed.stderr or ''}"
     if _output_is_hard_failure(text):
         # The caller's finally deletes the work dir, including any video.
         # RU: finally у вызывающего удаляет рабочий каталог, включая видео.
@@ -898,11 +935,9 @@ def ingest_url_as_track(
     Копия в библиотеке — uuid-файл от ``add_track``, как у обычной загрузки.
     """
     normalized = normalize_http_url(url)
-    host = urlparse(normalized).hostname
     max_bytes = effective_max_bytes(sounds.max_upload_bytes)
     max_duration = resolve_url_max_duration_seconds()
     timeout_seconds = resolve_url_timeout_seconds()
-    logger.info("URL audio download host=%s", host)
 
     work_root = Path(sounds.upload_dir)
     work_root.mkdir(parents=True, exist_ok=True)
