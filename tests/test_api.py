@@ -5,6 +5,7 @@ RU: Тесты Flask API через test client (без Discord-токена).
 from __future__ import annotations
 
 import io
+import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -517,6 +518,101 @@ def test_list_tracks_pagination(flask_client):
     over = flask_client.get(f"/api/tracks?page=1&limit={MAX_PAGE_LIMIT + 1}")
     assert over.status_code == 400
     assert "limit" in over.get_json()["error"].lower()
+
+
+def test_list_tracks_name_query(flask_client):
+    """GET /api/tracks?q= filters the display name before sort and page slice.
+    RU: GET /api/tracks?q= фильтрует отображаемое имя до sort и среза страницы.
+    """
+    import app as app_module
+
+    empty = flask_client.get("/api/tracks?q=anything").get_json()
+    assert empty["ok"] is True
+    assert empty["tracks"] == []
+    assert empty["total"] == 0
+    assert empty["libraryTotal"] == 0
+    assert empty["query"] == "anything"
+
+    _upload(flask_client, filename="hidden-meme.wav", nickname="Alpha", tags="secret")
+    _upload(flask_client, filename="beta.wav", nickname="Бета", tags="sfx")
+    _upload(flask_client, filename="tea.wav", nickname="Чайка", tags="sfx")
+    saved = _upload(flask_client, filename="Fallback-Song.wav", nickname="Temp", tags="meme")
+    blank_id = saved.get_json()["track"]["id"]
+    with sqlite3.connect(app_module.DB_PATH) as conn:
+        conn.execute(
+            "UPDATE tracks SET nickname = '' WHERE id = ?",
+            (blank_id,),
+        )
+        conn.commit()
+
+    # Omit q, or whitespace q, → the normal list.
+    # RU: Без q или q из пробелов → обычный список.
+    full = flask_client.get("/api/tracks").get_json()
+    assert full["query"] == ""
+    assert full["libraryTotal"] == 4
+    assert full["total"] == 4
+    assert "page" not in full
+    spaces = flask_client.get("/api/tracks", query_string={"q": "   "}).get_json()
+    assert spaces["query"] == ""
+    assert spaces["total"] == 4
+
+    alpha = flask_client.get("/api/tracks?q=alp").get_json()
+    assert alpha["query"] == "alp"
+    assert alpha["libraryTotal"] == 4
+    assert alpha["total"] == 1
+    assert [t["nickname"] for t in alpha["tracks"]] == ["Alpha"]
+    # Nickname wins over originalName; tags are not searched.
+    # RU: Nickname важнее originalName; теги не ищутся.
+    assert flask_client.get("/api/tracks?q=hidden").get_json()["tracks"] == []
+    assert flask_client.get("/api/tracks?q=secret").get_json()["total"] == 0
+
+    cyr = flask_client.get("/api/tracks?q=ЧАЙ").get_json()
+    assert [t["nickname"] for t in cyr["tracks"]] == ["Чайка"]
+
+    fallback = flask_client.get("/api/tracks?q=SONG").get_json()
+    assert [t["id"] for t in fallback["tracks"]] == [blank_id]
+    assert fallback["total"] == 1
+    assert fallback["libraryTotal"] == 4
+
+    # Tag AND name, sort, then page. Cyrillic "а" hits Бета and Чайка (both sfx).
+    # RU: Тег И имя, sort, затем страница. «а» попадает в Бета и Чайка (оба sfx).
+    page1 = flask_client.get("/api/tracks?q=а&tag=sfx&sort=name&page=1&limit=1").get_json()
+    assert page1["query"] == "а"
+    assert page1["filterTags"] == ["sfx"]
+    assert page1["sort"] == "name"
+    assert page1["total"] == 2
+    assert page1["pages"] == 2
+    assert page1["page"] == 1
+    assert page1["libraryTotal"] == 4
+    assert [t["nickname"] for t in page1["tracks"]] == ["Бета"]
+    page2 = flask_client.get("/api/tracks?q=а&tag=sfx&sort=name&page=2&limit=1").get_json()
+    assert [t["nickname"] for t in page2["tracks"]] == ["Чайка"]
+    # Alpha is not in the sfx pool; a miss keeps libraryTotal.
+    # RU: Alpha не в пуле sfx; пустой ответ сохраняет libraryTotal.
+    miss = flask_client.get("/api/tracks?q=alpha&tag=sfx").get_json()
+    assert miss["tracks"] == []
+    assert miss["total"] == 0
+    assert miss["libraryTotal"] == 4
+
+
+def test_track_name_search_ui_contract(flask_client):
+    """Index search field filters the library by display name as you type.
+    RU: Поле поиска на главной фильтрует библиотеку по отображаемому имени при вводе.
+    """
+    html = flask_client.get("/").data.decode("utf-8")
+    assert 'id="track-search"' in html
+    assert 'type="text"' in html
+    assert 'placeholder="Название трека"' in html
+    assert 'aria-label="Поиск по названию"' in html
+    assert "function trackDisplayName" in html
+    assert "function emptyTrackListHint" in html
+    assert 'params.set("q", query)' in html
+    assert 'trackSearchInput.addEventListener("input"' in html
+    assert "Ничего не найдено" in html
+    assert "Нет треков с таким названием" in html
+    assert "Нет треков с таким названием и выбранными тегами" in html
+    assert "Библиотека пуста" in html
+    assert "libraryTotal" in html
 
 
 def test_queue_endpoints(flask_client):

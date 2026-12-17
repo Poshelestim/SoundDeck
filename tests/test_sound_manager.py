@@ -4,6 +4,7 @@ RU: Тесты CRUD SoundManager (SQLite + uploads).
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -603,6 +604,53 @@ def test_list_tracks_filter_sort_and_tags(sound_manager, wav_file_storage):
     # createdAt is exposed on track dicts.
     # RU: createdAt отдаётся в словаре трека.
     assert sound_manager.list_tracks()[0].get("createdAt") is not None
+
+
+def test_list_tracks_name_query(sound_manager, wav_file_storage):
+    """Name query matches nickname, else originalName; tags and sort still apply.
+    RU: Запрос по имени совпадает с nickname, иначе originalName; теги и sort остаются.
+    """
+    sound_manager.add_track(
+        wav_file_storage("hidden-meme.wav"), nickname="Alpha", tags=["secret"]
+    )
+    sound_manager.add_track(
+        wav_file_storage("beta.wav"), nickname="Бета", tags=["sfx"]
+    )
+    blank = sound_manager.add_track(
+        wav_file_storage("Fallback-Song.wav"), nickname="Temp", tags=["sfx"]
+    )
+    with sqlite3.connect(sound_manager.db_path) as conn:
+        conn.execute(
+            "UPDATE tracks SET nickname = '   ' WHERE id = ?",
+            (blank["id"],),
+        )
+        conn.commit()
+
+    assert sound_manager.count_tracks() == 3
+    assert [t["nickname"] for t in sound_manager.list_tracks(query="ALP")] == ["Alpha"]
+    # A set nickname hides the file name; tags are not a name.
+    # RU: Заданный nickname скрывает имя файла; теги — не имя.
+    assert sound_manager.list_tracks(query="hidden") == []
+    assert sound_manager.list_tracks(query="secret") == []
+    assert [t["nickname"] for t in sound_manager.list_tracks(query="бет")] == ["Бета"]
+
+    fallback = sound_manager.list_tracks(query="SONG")
+    assert [t["id"] for t in fallback] == [blank["id"]]
+    assert sound_manager.track_display_name(fallback[0]) == "Fallback-Song.wav"
+
+    # Whitespace is not a filter. Tag filter AND name query.
+    # RU: Пробелы — не фильтр. Фильтр тегов И запрос по имени.
+    assert len(sound_manager.list_tracks(query="   ")) == 3
+    assert len(sound_manager.list_tracks(query=None)) == 3
+    assert [t["nickname"] for t in sound_manager.list_tracks(tags=["sfx"], query="бет")] == [
+        "Бета"
+    ]
+    assert sound_manager.list_tracks(tags=["sfx"], query="alpha") == []
+
+    # Sort still orders the matched subset (blank nickname sorts first).
+    # RU: Sort по-прежнему упорядочивает найденное (пустой nickname — первым).
+    by_name = sound_manager.list_tracks(query="a", sort="name")
+    assert [t["id"] for t in by_name] == [blank["id"], sound_manager.list_tracks(query="ALP")[0]["id"]]
 
 
 def test_db_parent_dir_created_for_nested_path(tmp_path, wav_file_storage):
