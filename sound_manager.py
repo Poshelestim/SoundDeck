@@ -548,6 +548,24 @@ class SoundManager:
                     seen[key] = text
         return sorted(seen.values(), key=lambda t: t.casefold())
 
+    def count_tracks(self) -> int:
+        """Return the library size, ignoring list filters and pagination.
+        RU: Размер библиотеки без фильтров списка и пагинации.
+        """
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS n FROM tracks").fetchone()
+        return int(row["n"]) if row is not None else 0
+
+    @staticmethod
+    def track_display_name(track: dict[str, Any]) -> str:
+        """Visible library name: non-empty nickname, otherwise originalName.
+        RU: Отображаемое имя: непустой nickname, иначе originalName.
+        """
+        nickname = str(track.get("nickname") or "").strip()
+        if nickname:
+            return nickname
+        return str(track.get("originalName") or "").strip()
+
     @staticmethod
     def _tokenize_for_tag_match(*parts: str | None) -> str:
         """Join filename stem / nickname parts into a space-separated token string.
@@ -620,17 +638,24 @@ class SoundManager:
         *,
         tags: list[str] | None = None,
         sort: str = SORT_INDEX,
+        query: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Return tracks, optionally filtered by tags and sorted.
+        """Return tracks, optionally filtered by tags and name, then sorted.
 
-        Filter: OR — a track matches if it has any of the selected tags
-        (empty/missing tags → no filter). Sort: index (default), name, date
-        (newest first), tag (first tag A–Z, then name).
+        Tag filter: OR — a track matches if it has any of the selected tags
+        (empty/missing tags → no tag filter). Name query: case-insensitive
+        substring of the display name (nickname, otherwise originalName).
+        Blank/whitespace query → no name filter. Sort: index (default), name,
+        date (newest first), tag (first tag A–Z, then name). Tag filter and
+        name query both apply before sort.
 
-        RU: Возвращает треки с опциональным фильтром по тегам и сортировкой.
-        Фильтр: ИЛИ — трек подходит, если есть любой из выбранных тегов
-        (пустые/нет тегов → без фильтра). Сортировка: index (по умолчанию),
-        name, date (сначала новые), tag (первый тег A–Z, затем имя).
+        RU: Возвращает треки с опциональным фильтром по тегам и имени, затем сортирует.
+        Фильтр тегов: ИЛИ — трек подходит, если есть любой из выбранных тегов
+        (пустые/нет тегов → без фильтра тегов). Запрос по имени: подстрока без
+        учёта регистра в отображаемом имени (nickname, иначе originalName).
+        Пустой запрос → без фильтра имени. Сортировка: index (по умолчанию),
+        name, date (сначала новые), tag (первый тег A–Z, затем имя). Фильтр
+        тегов и запрос по имени применяются до сортировки.
         """
         sort_key = (sort or self.SORT_INDEX).strip().lower()
         if sort_key not in self.ALLOWED_SORTS:
@@ -652,6 +677,16 @@ class SoundManager:
                 return bool(track_tags & wanted_fold)
 
             tracks = [t for t in tracks if _matches(t)]
+
+        # Display name only — a set nickname hides originalName from search.
+        # RU: Только отображаемое имя — заданный nickname скрывает originalName от поиска.
+        needle = str(query or "").strip().casefold()
+        if needle:
+            tracks = [
+                track
+                for track in tracks
+                if needle in self.track_display_name(track).casefold()
+            ]
 
         if sort_key == self.SORT_NAME:
             tracks.sort(key=lambda t: (str(t.get("nickname") or "").casefold(), t.get("index") or 0))

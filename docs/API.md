@@ -14,31 +14,35 @@ Unless noted, success bodies include `"ok": true`. Errors: `{"ok": false, "error
 
 ### `GET /api/tracks`
 
-List library tracks. Filter and sort always apply; pagination is optional (SOU-23).
+List library tracks. Name search, tag filter, and sort always apply; pagination is optional (SOU-23).
 
 **Query**
 
 | Param | Notes |
 |-------|--------|
-| `tags` / `tag` | Comma-separated or repeated; **OR**-match any selected tag |
+| `q` | Case-insensitive substring of the **display name**: non-empty `nickname`, otherwise `originalName`. A set nickname is not searched via `originalName`. Tags are not searched. Blank or whitespace → no name filter. |
+| `tags` / `tag` | Comma-separated or repeated; **OR**-match any selected tag. Combined with `q` as **AND**. |
 | `sort` | `index` (default) \| `name` \| `date` \| `tag` |
-| `page` / `limit` | Optional. **Omit both** → full filtered list (UI-compatible). **Either present** → paginate: `page` defaults to **1**, `limit` to **50**, max limit **100** |
+| `page` / `limit` | Optional. **Omit both** → full filtered list (UI-compatible). **Either present** → paginate: `page` defaults to **1**, `limit` to **50**, max limit **100**. Name search, tag filter, and sort run **before** the page slice. |
 
 **Response (always)**
 
 - `tracks` — page slice or full list
-- `total` — filtered count **before** page slice
+- `total` — count after name + tag filters, **before** page slice
+- `libraryTotal` — track count in the whole library, ignoring `q` / tags (empty library vs no hits)
+- `query` — stripped `q` (`""` when omitted or whitespace-only)
 - `availableTags` — unique tags from the **full** library (for filter chips)
 - `sort`, `filterTags`
 
-**When paginating**, also: `page`, `limit`, `pages` (`0` if empty library).
+**When paginating**, also: `page`, `limit`, `pages` (`0` when the filtered set is empty).
 
-**UI (SOU-54):** library toolbar page size **Все / All** omits `page`/`limit`; **25 / 50 / 100** sends both (never above 100). Filter, sort, and page-size changes reset to page **1**. Multi-select / batch actions apply to the **loaded page** only.
+**UI:** the library toolbar search field filters as you type (`q`). An empty field shows the normal list. A miss shows «Ничего не найдено»; an empty library stays «Библиотека пуста» (uses `libraryTotal`, so a query on an empty library is not reported as a failed search). Page size **Все / All** omits `page`/`limit`; **25 / 50 / 100** sends both (never above 100). Search, filter, sort, and page-size changes reset to page **1**. Multi-select / batch actions apply to the **loaded page** only.
 
-**UI (SOU-54):** в панели библиотеки размер **Все** не шлёт `page`/`limit`; **25 / 50 / 100** шлёт оба (не выше 100). Смена фильтра, сортировки и размера сбрасывает на страницу **1**. Multi-select / batch — только по **загруженной странице**.
+**UI:** поле поиска в панели библиотеки фильтрует по мере ввода (`q`). Пустое поле — обычный список. Нет совпадений — «Ничего не найдено»; пустая библиотека остаётся «Библиотека пуста» (`libraryTotal`, чтобы запрос по пустой библиотеке не выглядел как неудачный поиск). Размер **Все** не шлёт `page`/`limit`; **25 / 50 / 100** шлёт оба (не выше 100). Смена поиска, фильтра, сортировки и размера сбрасывает на страницу **1**. Multi-select / batch — только по **загруженной странице**.
 
 ```http
 GET /api/tracks?sort=name&page=1&limit=50
+GET /api/tracks?q=alpha&tag=sfx&sort=name&page=1&limit=25
 ```
 
 ### `GET /api/tracks/suggest-tags` (SOU-34)

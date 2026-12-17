@@ -286,8 +286,8 @@
       font-size: 0.75rem;
     }
 
-    /* Library toolbar: sort + existing-tag filter chips.
-       RU: Панель библиотеки: сортировка + чипы фильтра по существующим тегам. */
+    /* Library toolbar: name search + sort + existing-tag filter chips.
+       RU: Панель библиотеки: поиск по имени + сортировка + чипы фильтра по тегам. */
     .library-toolbar {
       display: grid;
       gap: 10px;
@@ -672,9 +672,13 @@
                RU: Свободное место тома uploads; сервер блокирует загрузку при &lt; 1 ГБ (SOU-22). -->
           <p id="disk-free" class="disk-free" aria-live="polite">Свободно на диске: …</p>
         </form>
-        <!-- Sort + filter + optional page/limit (GET /api/tracks).
-             RU: Сортировка + фильтр + опциональные page/limit (GET /api/tracks). -->
+        <!-- Name search + sort + filter + optional page/limit (GET /api/tracks?q=).
+             RU: Поиск по имени + сортировка + фильтр + опциональные page/limit (GET /api/tracks?q=). -->
         <div class="library-toolbar" id="library-toolbar">
+          <div class="field" style="margin-bottom:0;">
+            <label for="track-search">Поиск</label>
+            <input id="track-search" type="text" placeholder="Название трека" autocomplete="off" spellcheck="false" aria-label="Поиск по названию">
+          </div>
           <div class="sort-row">
             <label for="track-sort">Сортировка</label>
             <select id="track-sort" aria-label="Sort library">
@@ -932,6 +936,7 @@
     }
 
     const trackSortSelect = document.getElementById("track-sort");
+    const trackSearchInput = document.getElementById("track-search");
     const tagFilterChips = document.getElementById("tag-filter-chips");
     const btnClearTagFilter = document.getElementById("btn-clear-tag-filter");
     const trackPageSizeSelect = document.getElementById("track-page-size");
@@ -941,6 +946,13 @@
     /** 1-based page when a numeric page size is chosen; ignored for «All».
         RU: 1-based страница при выбранном размере; для «Все» не используется. */
     let tracksPage = 1;
+    /** Trimmed name query last scheduled for the library list.
+        RU: Обрезанный запрос по имени, последний раз поставленный в список. */
+    let trackSearchQuery = "";
+    let trackSearchTimer = null;
+    /** Drops a stale list response when a newer refreshTracks is in flight.
+        RU: Отбрасывает устаревший ответ списка, если уже летит более новый refreshTracks. */
+    let tracksRequestGen = 0;
     /** Last paginated response metadata (null when loading full list / «All»).
         RU: Метаданные последнего paginated-ответа (null при полном списке / «Все»). */
     let tracksPageInfo = null;
@@ -1469,16 +1481,58 @@
       }
     }
 
-    function renderTracks(tracks) {
+    /**
+     * Visible track title: nickname, otherwise originalName.
+     * RU: Видимое название трека: nickname, иначе originalName.
+     */
+    function trackDisplayName(track) {
+      const nick = String((track && track.nickname) || "").trim();
+      if (nick) return nick;
+      return String((track && track.originalName) || "").trim();
+    }
+
+    /**
+     * Empty-library copy stays distinct from a search/tag miss.
+     * RU: Подпись пустой библиотеки отдельно от пустого поиска или фильтра тегов.
+     */
+    function emptyTrackListHint(data) {
+      const libraryTotal = Number(data && data.libraryTotal);
+      const libraryEmpty = Number.isFinite(libraryTotal) && libraryTotal <= 0;
+      const searching = !!(trackSearchInput && String(trackSearchInput.value || "").trim());
+      const tagFiltered = selectedFilterTags.length > 0;
+      if (libraryEmpty || (!searching && !tagFiltered)) {
+        return {
+          title: "Библиотека пуста",
+          meta: "Загрузите первый трек",
+        };
+      }
+      if (searching && tagFiltered) {
+        return {
+          title: "Ничего не найдено",
+          meta: "Нет треков с таким названием и выбранными тегами",
+        };
+      }
+      if (searching) {
+        return {
+          title: "Ничего не найдено",
+          meta: "Нет треков с таким названием",
+        };
+      }
+      return {
+        title: "Нет треков с выбранными тегами",
+        meta: "Сбросьте фильтр или выберите другие теги",
+      };
+    }
+
+    function renderTracks(tracks, data) {
       tracksCache = tracks;
       trackList.innerHTML = "";
       if (!tracks.length) {
         selectedTrackIds.clear();
         updateSelectionBar();
-        const filtered = selectedFilterTags.length > 0;
-        trackList.innerHTML = filtered
-          ? '<li class="item empty-hint"><div><div class="name">Нет треков с выбранными тегами</div><div class="meta">Сбросьте фильтр или выберите другие теги</div></div></li>'
-          : '<li class="item empty-hint"><div><div class="name">Библиотека пуста</div><div class="meta">Загрузите первый трек</div></div></li>';
+        const hint = emptyTrackListHint(data);
+        trackList.innerHTML =
+          `<li class="item empty-hint"><div><div class="name">${hint.title}</div><div class="meta">${hint.meta}</div></div></li>`;
         return;
       }
       // Drop selections that disappeared (delete / filter refresh of cache).
@@ -1504,7 +1558,7 @@
             <input type="checkbox" data-act="select" aria-label="Select track" ${selected ? "checked" : ""}>
           </div>
           <div class="item-info">
-            <div class="name">${escapeHtml(t.nickname || t.title)}</div>
+            <div class="name">${escapeHtml(trackDisplayName(t))}</div>
             ${tagsHtml}
             <div class="volume-row">
               <label for="vol-${escapeHtml(t.id)}">Громкость</label>
@@ -1556,7 +1610,7 @@
           // HTMLMediaElement.volume is 0–1; Discord can still boost above 100%.
           // RU: HTMLMediaElement.volume — 0–1; Discord может усиливать выше 100%.
           preview.volume = Math.min(1, clampVolume(t.volume));
-          previewTitle.textContent = t.nickname || t.title;
+          previewTitle.textContent = trackDisplayName(t);
           preview.play().catch(() => {});
         };
         li.querySelector('[data-act="info"]').onclick = () => openInfoModal(t);
@@ -1602,7 +1656,7 @@
         li.querySelector('[data-act="delete"]').onclick = async () => {
           // Confirm via in-page message box before destructive DELETE.
           // RU: Подтверждение через in-page message box перед деструктивным DELETE.
-          const name = t.nickname || t.title || t.originalName || t.id;
+          const name = trackDisplayName(t) || t.id;
           const ok = await askConfirm({
             title: "Удалить трек",
             message: `Удалить «${name}»? Файл будет удалён из библиотеки.`,
@@ -1632,7 +1686,7 @@
         // RU: Тултип с полным названием — только если кломп реально обрезал строку.
         const nameEl = li.querySelector(".name");
         if (nameEl && nameEl.scrollHeight > nameEl.clientHeight) {
-          nameEl.title = t.nickname || t.title;
+          nameEl.title = trackDisplayName(t);
         }
       }
       updateSelectionBar();
@@ -1939,18 +1993,21 @@
     }
 
     /**
-     * Load library with current sort + tag filter (+ optional page/limit).
-     * RU: Грузит библиотеку с sort + фильтром тегов (+ опционально page/limit).
+     * Load library with current name search + sort + tag filter (+ optional page/limit).
+     * RU: Грузит библиотеку с поиском по имени + sort + фильтром тегов (+ опционально page/limit).
      *
      * «Все» omits page/limit (full filtered list). Numeric size sends page+limit.
-     * Multi-select applies to the loaded page only (updateSelectionBar prunes).
+     * Blank search omits `q`. Multi-select applies to the loaded page only.
      * RU: «Все» без page/limit (полный отфильтрованный список). Число — page+limit.
-     * Multi-select только по загруженной странице (updateSelectionBar чистит).
+     * Пустой поиск не шлёт `q`. Multi-select только по загруженной странице.
      */
     async function refreshTracks() {
+      const gen = ++tracksRequestGen;
       const params = new URLSearchParams();
       const sort = (trackSortSelect && trackSortSelect.value) || "index";
       params.set("sort", sort);
+      const query = trackSearchInput ? String(trackSearchInput.value || "").trim() : "";
+      if (query) params.set("q", query);
       for (const tag of selectedFilterTags) params.append("tag", tag);
       const limit = selectedPageLimit();
       if (limit != null) {
@@ -1959,6 +2016,7 @@
       }
       const qs = params.toString();
       const data = await api(`/api/tracks${qs ? `?${qs}` : ""}`);
+      if (gen !== tracksRequestGen) return;
       if (trackSortSelect && data.sort) trackSortSelect.value = data.sort;
       if (Array.isArray(data.filterTags)) {
         selectedFilterTags = data.filterTags.slice();
@@ -1976,8 +2034,23 @@
         return refreshTracks();
       }
       renderTagFilterChips(data.availableTags || []);
-      renderTracks(data.tracks || []);
+      renderTracks(data.tracks || [], data);
       renderTracksPagination(data);
+    }
+
+    // Filter as you type. A short debounce collapses a key burst into one request.
+    // RU: Фильтр по мере ввода. Короткий debounce схлопывает пачку клавиш в один запрос.
+    if (trackSearchInput) {
+      trackSearchInput.addEventListener("input", () => {
+        const next = String(trackSearchInput.value || "").trim();
+        if (next === trackSearchQuery) return;
+        trackSearchQuery = next;
+        tracksPage = 1;
+        if (trackSearchTimer) clearTimeout(trackSearchTimer);
+        trackSearchTimer = setTimeout(() => {
+          refreshTracks().catch(e => toast(e.message, true));
+        }, 80);
+      });
     }
 
     trackSortSelect.addEventListener("change", () => {

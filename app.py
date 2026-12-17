@@ -369,30 +369,39 @@ def _register_routes(flask_app: Flask) -> None:
 
     @flask_app.get("/api/tracks")
     def api_list_tracks():
-        """List library tracks as JSON; optional tag filter, sort, and pagination.
+        """List library tracks as JSON; optional name search, tag filter, sort, pagination.
 
         Query:
+          - q: case-insensitive substring of the display name (nickname, otherwise
+            originalName). Blank/whitespace → no name filter (full list for that axis).
           - tags / tag: comma-separated or repeated; OR-match (any selected tag)
           - sort: index | name | date | tag (default index)
           - page / limit: optional; omit both for the full list. Either enables
             pagination (page defaults to 1, limit to DEFAULT_PAGE_LIMIT). Response
-            then includes total, page, limit, pages. Filter/sort apply first.
+            then includes total, page, limit, pages. Name search, tag filter, and
+            sort apply before the page slice.
 
         Response also includes `availableTags` (unique tags in the full library)
         so the UI can render filter chips even while a filter is active.
-        `total` is always the filtered count (before page slice).
+        `total` is the count after name + tag filters (before page slice).
+        `libraryTotal` is the unfiltered library size (empty library vs no hits).
+        `query` is the stripped `q` (empty string when omitted).
 
-        RU: Список треков библиотеки в JSON; опционально фильтр тегов, сортировка
-        и пагинация.
+        RU: Список треков библиотеки в JSON; опционально поиск по имени, фильтр
+        тегов, сортировка и пагинация.
         Query:
+          - q: подстрока без учёта регистра в отображаемом имени (nickname, иначе
+            originalName). Пусто/пробелы → без фильтра имени.
           - tags / tag: через запятую или повтором; ИЛИ (любой выбранный тег)
           - sort: index | name | date | tag (по умолчанию index)
           - page / limit: опционально; без обоих — полный список. Любой включает
             пагинацию (page → 1, limit → DEFAULT_PAGE_LIMIT). Тогда в ответе
-            total, page, limit, pages. Сначала фильтр/сортировка.
+            total, page, limit, pages. Поиск, фильтр тегов и сортировка — до среза.
         В ответе также `availableTags` (уникальные теги всей библиотеки),
         чтобы UI рисовал чипы фильтра даже при активном фильтре.
-        `total` — всегда число после фильтра (до среза страницы).
+        `total` — число после поиска и фильтра тегов (до среза страницы).
+        `libraryTotal` — размер библиотеки без фильтров (пустая библиотека vs нет совпадений).
+        `query` — обрезанный `q` (пустая строка, если параметр опущен).
         """
         raw_tags: list[str] = []
         # Support ?tags=a,b and repeated ?tag=a&tag=b
@@ -412,13 +421,20 @@ def _register_routes(flask_app: Flask) -> None:
                 filter_tags.append(tag)
 
         sort = (request.args.get("sort") or SoundManager.SORT_INDEX).strip().lower()
+        # Strip only; internal spaces stay part of the substring.
+        # RU: Обрезаем края; внутренние пробелы остаются частью подстроки.
+        query = (request.args.get("q") or "").strip()
         pagination = _parse_pagination(request.args)
-        tracks = sounds.list_tracks(tags=filter_tags or None, sort=sort)
+        tracks = sounds.list_tracks(tags=filter_tags or None, sort=sort, query=query)
         total = len(tracks)
         payload: dict = {
             "ok": True,
             "tracks": tracks,
             "total": total,
+            # Unfiltered size so an empty library is not reported as a failed search.
+            # RU: Размер без фильтров, чтобы пустая библиотека не выглядела как пустой поиск.
+            "libraryTotal": sounds.count_tracks(),
+            "query": query,
             "availableTags": sounds.list_all_tags(),
             "sort": sort,
             "filterTags": filter_tags,
